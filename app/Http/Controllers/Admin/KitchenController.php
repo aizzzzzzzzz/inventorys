@@ -117,11 +117,37 @@ class KitchenController extends Controller
             'completed' => $orders->where('kitchen_status', 'completed')->count()
         ]);
 
+        // Get statistics for dashboard
+        $todayOrders = Sale::whereHas('saleItems.item.category', function($query) {
+                $query->where('is_kitchen_category', 1);
+            })
+            ->whereDate('created_at', now()->format('Y-m-d'))
+            ->count();
+
+        $weekStart = now()->startOfWeek();
+        $thisWeekOrders = Sale::whereHas('saleItems.item.category', function($query) {
+                $query->where('is_kitchen_category', 1);
+            })
+            ->whereBetween('created_at', [$weekStart, now()])
+            ->count();
+
+        $monthStart = now()->startOfMonth();
+        $thisMonthOrders = Sale::whereHas('saleItems.item.category', function($query) {
+                $query->where('is_kitchen_category', 1);
+            })
+            ->whereBetween('created_at', [$monthStart, now()])
+            ->count();
+
         return Inertia::render('Admin/Kitchen', [
             'orders' => $orders,
             'hasNewOrder' => $hasNewOrder,
             'currentTime' => now()->timestamp,
             'currentDate' => $dateFilter,
+            'stats' => [
+                'today' => $todayOrders,
+                'thisWeek' => $thisWeekOrders,
+                'thisMonth' => $thisMonthOrders,
+            ],
         ]);
     }
 

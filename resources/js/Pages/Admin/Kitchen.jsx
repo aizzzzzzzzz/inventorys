@@ -43,13 +43,15 @@ import {
   CalendarX,
   CalendarClock,
   ListFilter,
-  ChevronsUpDown
+  ChevronsUpDown,
+  Maximize,
+  Minimize
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isToday, isSameDay } from 'date-fns';
 
-export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }) {
+export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, stats = {} }) {
   const [activeTab, setActiveTab] = useState('pending');
   const [notification, setNotification] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -65,6 +67,8 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState('connected');
   const [lastOrderCount, setLastOrderCount] = useState(orders.length);
+  const [showControlPanel, setShowControlPanel] = useState(false);
+  const [isFullScreen, setIsFullScreen] = useState(false);
   
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -244,6 +248,18 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
     };
   }, []);
 
+  // Track fullscreen state changes
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullScreen(!!document.fullscreenElement);
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
   // Poll for updates
   const pollForUpdates = useCallback(async () => {
     if (!mountedRef.current) return;
@@ -358,10 +374,16 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen();
+      document.documentElement.requestFullscreen().then(() => {
+        setIsFullScreen(true);
+      }).catch(err => {
+        console.error('Error attempting to enable fullscreen:', err);
+      });
     } else {
       if (document.exitFullscreen) {
-        document.exitFullscreen();
+        document.exitFullscreen().then(() => {
+          setIsFullScreen(false);
+        });
       }
     }
   };
@@ -779,29 +801,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
                   </p>
                 </div>
               </div>
-              
-              <div className="flex flex-wrap items-center gap-3">
-                <ConnectionStatusBadge />
-                
-                <div className="flex items-center gap-2 px-4 py-2 bg-white rounded-lg shadow-sm border border-gray-200">
-                  <div className="flex items-center gap-1.5 px-2 py-1 bg-red-50 text-red-700 rounded-full border border-red-200">
-                    <div className="w-2 h-2 rounded-full bg-red-500"></div>
-                    <span className="text-xs font-medium">{pendingOrders.length}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 px-2 py-1 bg-yellow-50 text-yellow-700 rounded-full border border-yellow-200">
-                    <div className="w-2 h-2 rounded-full bg-yellow-500"></div>
-                    <span className="text-xs font-medium">{preparingOrders.length}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 px-2 py-1 bg-blue-50 text-blue-700 rounded-full border border-blue-200">
-                    <div className="w-2 h-2 rounded-full bg-blue-500"></div>
-                    <span className="text-xs font-medium">{readyOrders.length}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 px-2 py-1 bg-green-50 text-green-700 rounded-full border border-green-200">
-                    <div className="w-2 h-2 rounded-full bg-green-500"></div>
-                    <span className="text-xs font-medium">{completedOrders.length}</span>
-                  </div>
-                </div>
-              </div>
+             
             </div>
 
             <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -936,62 +936,79 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
                 >
                   This Month
                 </button>
+
+                {/* Control Panel Toggle Button */}
+                <button
+                  onClick={() => setShowControlPanel(!showControlPanel)}
+                  className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-2 ${
+                    showControlPanel
+                      ? 'bg-indigo-600 text-white shadow-lg'
+                      : 'bg-gray-800 text-white hover:bg-gray-900'
+                  }`}
+                >
+                  <span>{showControlPanel ? '▲' : '▼'}</span>
+                  <span>Dashboard Controls</span>
+                </button>
               </div>
-
-              {/* Enable Audio Button */}
-              <button
-                onClick={initializeAudioSystem}
-                className={`flex items-center gap-2 px-3 py-2 rounded-lg shadow-sm border transition-all ${
-                  audioSystemReady 
-                    ? 'bg-green-100 text-green-700 border-green-300 hover:bg-green-200' 
-                    : 'bg-amber-100 text-amber-700 border-amber-300 hover:bg-amber-200 animate-pulse'
-                }`}
-                title={audioSystemReady ? "Audio system ready" : "Click to enable sounds"}
-              >
-                <Volume1 className="w-4 h-4" />
-                <span className="text-sm font-medium">
-                  {audioSystemReady ? 'Audio Ready' : 'Enable Audio'}
-                </span>
-              </button>
-
-              <button
-                onClick={toggleSound}
-                className={`p-2 rounded-lg ${
-                  soundEnabled 
-                    ? 'bg-green-600 text-white hover:bg-green-700' 
-                    : 'bg-gray-500 text-white hover:bg-gray-600'
-                }`}
-                title={soundEnabled ? "Sound On" : "Sound Off"}
-              >
-                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
-
-              <button
-                onClick={testAlarm}
-                className="p-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700"
-                title="Test Alarm"
-              >
-                <Bell className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={toggleFullscreen}
-                className="p-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700"
-                title="Fullscreen"
-              >
-                {document.fullscreenElement ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
-
-              <button
-                onClick={refreshOrders}
-                disabled={processingOrder !== null}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2 transition-colors disabled:opacity-50"
-              >
-                <RefreshCw className={`w-4 h-4 ${processingOrder ? 'animate-spin' : ''}`} />
-                Refresh
-              </button>
             </div>
           </div>
+
+          {/* DASHBOARD CONTROL PANEL */}
+          {showControlPanel && (
+            <div className="mb-6 p-6 bg-gradient-to-r from-indigo-50 to-blue-50 rounded-xl border-2 border-indigo-200 shadow-lg">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+                {/* Audio Status */}
+                <div className="bg-white rounded-xl p-4 border-2 border-yellow-300 shadow-md">
+                  <div className="text-center">
+                    <p className="text-xs text-gray-600 font-semibold uppercase">Audio Status</p>
+                    <div className={`mt-2 inline-flex items-center gap-2 px-3 py-2 rounded-full font-bold text-sm ${
+                      audioSystemReady ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+                    }`}>
+                      <div className={`w-2.5 h-2.5 rounded-full ${audioSystemReady ? 'bg-green-600 animate-pulse' : 'bg-red-600'}`}></div>
+                      {audioSystemReady ? '✓ Ready' : '✗ Not Ready'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Control Buttons */}
+                <div className="bg-white rounded-xl p-4 border-2 border-cyan-300 shadow-md">
+                  <div className="space-y-2">
+                    <button
+                      onClick={toggleSound}
+                      className={`w-full px-3 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all ${
+                        soundEnabled
+                          ? 'bg-green-500 hover:bg-green-600 text-white'
+                          : 'bg-red-500 hover:bg-red-600 text-white'
+                      }`}
+                    >
+                      {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                      {soundEnabled ? 'Sound ON' : 'Sound OFF'}
+                    </button>
+                    
+                    <button
+                      onClick={testAlarm}
+                      className="w-full px-3 py-2 rounded-lg font-bold text-sm bg-yellow-500 hover:bg-yellow-600 text-white flex items-center justify-center gap-2 transition-all"
+                    >
+                      <Bell className="w-4 h-4" />
+                      Test Alarm
+                    </button>
+                    
+                    <button
+                      onClick={toggleFullscreen}
+                      className={`w-full px-3 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all ${
+                        isFullScreen
+                          ? 'bg-red-500 hover:bg-red-600 text-white'
+                          : 'bg-cyan-500 hover:bg-cyan-600 text-white'
+                      }`}
+                    >
+                      {isFullScreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                      {isFullScreen ? 'Exit Full' : 'Full Screen'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* CUSTOM TAB NAVIGATION */}
           <div className="mb-6 border-b border-gray-200">
@@ -1232,85 +1249,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder }
             )}
           </div>
 
-          {/* STATS CARDS */}
-          <div className="mt-6 grid grid-cols-1 sm:grid-cols-5 gap-4">
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600">Total Orders</p>
-                  <p className="text-2xl font-bold text-gray-900">{filteredKitchenOrders.length}</p>
-                </div>
-                <div className="p-3 bg-red-100 rounded-lg">
-                  <Utensils className="w-6 h-6 text-red-600" />
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600">Pending</p>
-                  <p className="text-2xl font-bold text-red-600">{pendingOrders.length}</p>
-                </div>
-                <div className="p-3 bg-red-100 rounded-lg">
-                  <AlertOctagon className="w-6 h-6 text-red-600" />
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600">In Progress</p>
-                  <p className="text-2xl font-bold text-yellow-600">{preparingOrders.length}</p>
-                </div>
-                <div className="p-3 bg-yellow-100 rounded-lg">
-                  <Construction className="w-6 h-6 text-yellow-600" />
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600">Ready</p>
-                  <p className="text-2xl font-bold text-blue-600">{readyOrders.length}</p>
-                </div>
-                <div className="p-3 bg-blue-100 rounded-lg">
-                  <Package className="w-6 h-6 text-blue-600" />
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600">Completed</p>
-                  <p className="text-2xl font-bold text-green-600">{completedOrders.length}</p>
-                </div>
-                <div className="p-3 bg-green-100 rounded-lg">
-                  <BadgeCheck className="w-6 h-6 text-green-600" />
-                </div>
-              </div>
-            </div>
-          </div>
-          
-          <div className="mt-4 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ListFilter className="w-4 h-4 text-gray-500" />
-                <p className="text-sm text-gray-600">Current Filter:</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="px-3 py-1 bg-gray-100 text-gray-700 rounded-full text-xs font-medium border border-gray-200">
-                  {getDateRangeDisplay()}
-                </span>
-                <span className="px-3 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium border border-blue-200">
-                  {activeTab.charAt(0).toUpperCase() + activeTab.slice(1)} Orders
-                </span>
-              </div>
-            </div>
-          </div>
+
         </div>
       </div>
 
