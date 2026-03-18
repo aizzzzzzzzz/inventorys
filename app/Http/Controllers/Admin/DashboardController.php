@@ -259,17 +259,19 @@ class DashboardController extends Controller
      */
     public function getTransaction($id)
     {
-        $sale = Sale::with(['customer', 'paymentMethod', 'user', 'saleItems.item.category'])
+        $sale = Sale::with(['customer', 'paymentMethod', 'user', 'saleItems.item.category', 'saleItems.kitchenItem.category'])
             ->findOrFail($id);
         
         $items = $sale->saleItems->map(function ($item) {
+            $resolvedItem = $item->item ?? $item->kitchenItem;
+            $categoryName = $resolvedItem && $resolvedItem->category ? $resolvedItem->category->name : null;
             return [
-                'id' => $item->item_id,
-                'name' => $item->item->name,
+                'id' => $item->item_id ?? $item->kitchen_item_id,
+                'name' => $item->item_name,
                 'quantity' => $item->quantity,
                 'unit_price' => (float) $item->unit_price,
                 'total_price' => (float) $item->total_price,
-                'category' => $item->item->category ? $item->item->category->name : null,
+                'category' => $categoryName,
                 'special_instructions' => $item->special_instructions,
             ];
         });

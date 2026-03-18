@@ -50,12 +50,15 @@ import {
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isToday, isSameDay } from 'date-fns';
+import { nowPH, formatPHTime, toDate } from '@/utils/phTime';
 
 export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, stats = {} }) {
   const [activeTab, setActiveTab] = useState('pending');
   const [notification, setNotification] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [audioSystemReady, setAudioSystemReady] = useState(false);
+  const soundEnabledRef = useRef(true);
+  const audioSystemReadyRef = useRef(false);
   const [kitchenOrders, setKitchenOrders] = useState(Array.isArray(orders) ? orders : []);
   const [processingOrder, setProcessingOrder] = useState(null);
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -66,18 +69,29 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState('connected');
-  const [lastOrderCount, setLastOrderCount] = useState(orders.length);
   const [showControlPanel, setShowControlPanel] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
+  
+  // Unified confirmation modal state
+  const [confirmModal, setConfirmModal] = useState({ show: false, orderId: null, action: null, message: '' });
   
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const ordersPerPage = 10;
 
   const audioRef = useRef(null);
+  const soundSourcesRef = useRef([]);
+  const soundSourceIndexRef = useRef(0);
   const pollTimeoutRef = useRef(null);
+  const pollInFlightRef = useRef(false);
+  const lastPollSinceRef = useRef(Math.floor(Date.now() / 1000));
   const mountedRef = useRef(true);
   const datePickerRef = useRef(null);
+  // Track seen order IDs to detect genuinely new orders
+  const seenOrderIdsRef = useRef(new Set());
+  const notifiedOrderIdsRef = useRef(new Set());
+  const isFirstLoadRef = useRef(true);
+  const alarmStopTimerRef = useRef(null);
 
   // Date filter options
   const dateFilterOptions = [
@@ -150,11 +164,22 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   const dateRange = getDateRange(dateFilter);
   const filteredKitchenOrders = filterOrdersByDate(kitchenOrders, dateRange);
 
-  // Filter orders by status
-  const pendingOrders = filteredKitchenOrders.filter(o => o && o.kitchen_status === 'pending');
-  const preparingOrders = filteredKitchenOrders.filter(o => o && o.kitchen_status === 'preparing');
-  const readyOrders = filteredKitchenOrders.filter(o => o && o.kitchen_status === 'ready');
-  const completedOrders = filteredKitchenOrders.filter(o => o && o.kitchen_status === 'completed');
+  // Derive display status from THIS kitchen's own items only
+  // Prevents order from "going back" when the other kitchen hasn't acted yet
+  const getLocalStatus = (order) => {
+    if (!order.items || order.items.length === 0) return order.kitchen_status;
+    const statuses = order.items.map(i => i.kitchen_status || 'pending');
+    if (statuses.every(s => s === 'completed')) return 'completed';
+    if (statuses.every(s => s === 'ready' || s === 'completed')) return 'ready';
+    if (statuses.some(s => s === 'preparing' || s === 'ready')) return 'preparing';
+    return 'pending';
+  };
+
+  // Filter orders by local (per-kitchen) status
+  const pendingOrders = filteredKitchenOrders.filter(o => o && getLocalStatus(o) === 'pending');
+  const preparingOrders = filteredKitchenOrders.filter(o => o && getLocalStatus(o) === 'preparing');
+  const readyOrders = filteredKitchenOrders.filter(o => o && getLocalStatus(o) === 'ready');
+  const completedOrders = filteredKitchenOrders.filter(o => o && getLocalStatus(o) === 'completed');
 
   // Get current orders based on active tab
   const getCurrentOrders = () => {
@@ -180,16 +205,42 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
   // Initialize audio element
   useEffect(() => {
-    audioRef.current = new Audio('/sound1.mp3');
+    const pathPrefix = window.location.pathname.includes('/admin/')
+      ? window.location.pathname.split('/admin/')[0]
+      : '';
+    const prefixedSource = `${pathPrefix}/sound1.mp3`.replace(/\/{2,}/g, '/');
+    soundSourcesRef.current = Array.from(new Set([prefixedSource, '/sound1.mp3']));
+    soundSourceIndexRef.current = 0;
+
+    audioRef.current = new Audio(soundSourcesRef.current[soundSourceIndexRef.current]);
     audioRef.current.volume = 0.7;
     audioRef.current.preload = 'auto';
     
-    audioRef.current.addEventListener('error', (e) => {
-      console.error('Sound file failed to load:', e);
+    audioRef.current.addEventListener('error', () => {
+      const nextSource = soundSourcesRef.current[soundSourceIndexRef.current + 1];
+      if (nextSource && audioRef.current) {
+        soundSourceIndexRef.current += 1;
+        audioRef.current.src = nextSource;
+        audioRef.current.load();
+        return;
+      }
+
+      console.error('Sound file failed to load:', {
+        src: audioRef.current?.currentSrc || 'unknown',
+        code: audioRef.current?.error?.code,
+      });
     });
     
     if ("Notification" in window && Notification.permission !== "granted" && Notification.permission !== "denied") {
       Notification.requestPermission();
+    }
+    
+    // Seed seenOrderIdsRef with current order IDs to avoid false positives on first poll
+    if (orders && Array.isArray(orders)) {
+      const initialOrderIds = orders.map(o => o.id);
+      seenOrderIdsRef.current = new Set(initialOrderIds);
+      notifiedOrderIdsRef.current = new Set(initialOrderIds);
+      console.log('Seeded seen order IDs:', initialOrderIds);
     }
     
     return () => {
@@ -224,21 +275,45 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     }
   }, [audioSystemReady]);
 
-  // Play alarm function
+  // Keep refs in sync so pollForUpdates never needs state in its deps
+  useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
+  useEffect(() => { audioSystemReadyRef.current = audioSystemReady; }, [audioSystemReady]);
+
+  // Play alarm — reads refs so it has zero deps and never causes poll restart
   const playAlarm = useCallback(() => {
-    if (!soundEnabled || !audioSystemReady || !audioRef.current) {
-      if (!audioSystemReady && soundEnabled) {
-        console.log('Audio not ready. User must click enable button.');
+    if (!soundEnabledRef.current) return;
+    if (!audioRef.current) return;
+
+    try {
+      // Cancel any existing stop timer
+      if (alarmStopTimerRef.current) {
+        clearTimeout(alarmStopTimerRef.current);
+        alarmStopTimerRef.current = null;
       }
-      return;
-    }
-    
-    audioRef.current.currentTime = 0;
-    audioRef.current.play().catch(error => {
+
+      audioRef.current.loop = true; // loop so it keeps playing
+      audioRef.current.currentTime = 0;
+      const playPromise = audioRef.current.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .then(() => {
+            console.log('Alarm playing (20s)');
+            // Stop after 20 seconds
+            alarmStopTimerRef.current = setTimeout(() => {
+              if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current.currentTime = 0;
+                audioRef.current.loop = false;
+              }
+              alarmStopTimerRef.current = null;
+            }, 20000);
+          })
+          .catch(error => console.warn('Alarm playback failed:', error.message));
+      }
+    } catch (error) {
       console.error('Unexpected play error:', error);
-      setAudioSystemReady(false);
-    });
-  }, [soundEnabled, audioSystemReady]);
+    }
+  }, []); // no deps — uses refs only
 
   // Cleanup polling on unmount
   useEffect(() => {
@@ -260,59 +335,153 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     };
   }, []);
 
+  // Sync seen order IDs when orders prop changes (initial load or date filter change)
+  useEffect(() => {
+    if (orders && Array.isArray(orders) && orders.length > 0) {
+      const orderIds = orders.map(o => o.id);
+      // Only seed if the set is empty (first load) to avoid overriding during date filter changes
+      if (seenOrderIdsRef.current.size === 0) {
+        seenOrderIdsRef.current = new Set(orderIds);
+        notifiedOrderIdsRef.current = new Set(orderIds);
+        console.log('Initialized seen order IDs from prop:', orderIds);
+      }
+    }
+  }, [orders]);
+
   // Poll for updates
   const pollForUpdates = useCallback(async () => {
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    let nextDelayMs = 3000;
     
     try {
-      const formattedDate = selectedDate.toISOString().split('T')[0];
-      const response = await fetch(`/admin/kitchen/check-new?date=${formattedDate}&since=${Date.now()}`, {
+      const formattedDate = format(selectedDate, 'yyyy-MM-dd');
+      const response = await fetch(`/admin/kitchen/check-new?date=${formattedDate}&since=${lastPollSinceRef.current}`, {
         method: 'GET',
+        credentials: 'same-origin',
         headers: {
           'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
+          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content'),
         },
       });
       
       if (!mountedRef.current) return;
-      
-      if (response.ok) {
-        const data = await response.json();
-        setConnectionStatus('connected');
-        
-        if (data.orders) {
-          const newOrderCount = data.orders.length;
-          const oldOrderCount = kitchenOrders.length;
-          
-          setKitchenOrders(data.orders);
-          setLastOrderCount(newOrderCount);
-          
-          if (soundEnabled && audioSystemReady && newOrderCount > oldOrderCount) {
-            playAlarm();
-            showNotification('🔔 New Order!', 'A new kitchen order has arrived', 'success');
+
+      if (response.status === 401) {
+        setConnectionStatus('disconnected');
+        showNotification('Session expired', 'Please login again', 'error');
+        mountedRef.current = false;
+        window.location.href = '/login';
+        return;
+      }
+
+      if (response.status === 419) {
+        setConnectionStatus('disconnected');
+        showNotification('Session refreshed', 'Reloading page...', 'info');
+        mountedRef.current = false;
+        window.location.reload();
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(`Connection failed (${response.status})`);
+      }
+
+      const data = await response.json();
+      setConnectionStatus('connected');
+
+      // Auto-initialize audio system on first successful connection
+      if (!audioSystemReadyRef.current && audioRef.current) {
+        try {
+          const playPromise = audioRef.current.play();
+          if (playPromise !== undefined) {
+            playPromise
+              .then(() => {
+                audioRef.current.pause();
+                audioRef.current.currentTime = 0;
+                setAudioSystemReady(true);
+                console.log('Audio system auto-initialized');
+              })
+              .catch(err => {
+                console.log('Audio autoplay blocked by browser policy (normal)', err.message);
+              });
           }
+        } catch (err) {
+          console.log('Audio init attempt:', err.message);
         }
+      }
+
+      const nextSinceRaw = Number(data?.timestamp) || Math.floor(Date.now() / 1000);
+      lastPollSinceRef.current = nextSinceRaw > 1000000000000
+        ? Math.floor(nextSinceRaw / 1000)
+        : nextSinceRaw;
+      
+      if (data.orders) {
+        // Get current order IDs from the response
+        const currentOrderIds = data.orders.map(o => o.id);
         
-        if (mountedRef.current) {
-          pollTimeoutRef.current = setTimeout(pollForUpdates, 3000);
+        // Find genuinely new orders by checking against previously seen IDs
+        const newOrderIds = currentOrderIds.filter(id => !seenOrderIdsRef.current.has(id));
+        const unnotifiedNewOrderIds = newOrderIds.filter(
+          id => !notifiedOrderIdsRef.current.has(id)
+        );
+        const hasNewOrders = unnotifiedNewOrderIds.length > 0;
+        
+        // Update the seen order IDs set
+        seenOrderIdsRef.current = new Set(currentOrderIds);
+        unnotifiedNewOrderIds.forEach(id => notifiedOrderIdsRef.current.add(id));
+        
+        setKitchenOrders(data.orders);
+        
+        // Only show notification if there are truly new orders
+        // Skip on first load - don't play sound on initial page load
+        if (isFirstLoadRef.current) {
+          isFirstLoadRef.current = false;
+        } else if (soundEnabledRef.current && audioSystemReadyRef.current && hasNewOrders) {
+          console.log('New orders detected, playing alarm:', { unnotifiedNewOrderIds, hasNewOrders });
+          playAlarm();
+          showNotification(
+            '🔔 New Order!',
+            unnotifiedNewOrderIds.length > 1
+              ? `${unnotifiedNewOrderIds.length} new kitchen orders arrived`
+              : 'A new kitchen order has arrived',
+            'success'
+          );
         }
-      } else {
-        throw new Error('Connection failed');
       }
     } catch (error) {
       console.error('Polling error:', error);
       setConnectionStatus('disconnected');
+      nextDelayMs = 5000;
+    } finally {
+      pollInFlightRef.current = false;
       if (mountedRef.current) {
-        pollTimeoutRef.current = setTimeout(pollForUpdates, 5000);
+        if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
+        pollTimeoutRef.current = setTimeout(pollForUpdates, nextDelayMs);
       }
     }
-  }, [selectedDate, soundEnabled, audioSystemReady, kitchenOrders.length, playAlarm]);
+  }, [selectedDate, playAlarm]);
 
   // Start polling
   useEffect(() => {
     pollForUpdates();
+
+    // Keep session alive — ping every 5 minutes so Kitchen never auto-logs out
+    const keepAlive = () => {
+      fetch('/keep-alive', {
+        method: 'POST',
+        headers: {
+          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
+          'Accept': 'application/json',
+        },
+      }).catch(() => {});
+    };
+    const keepAliveInterval = setInterval(keepAlive, 5 * 60 * 1000);
+
     return () => {
+      clearInterval(keepAliveInterval);
+      if (alarmStopTimerRef.current) clearTimeout(alarmStopTimerRef.current);
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
     };
   }, [pollForUpdates]);
@@ -346,8 +515,16 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   };
 
   const showNotification = (title, message, type = 'info') => {
-    setNotification({ title, message, type });
-    setTimeout(() => setNotification(null), 3000);
+    // Clear existing notification before showing new one (prevent stacking)
+    if (notification) {
+      setNotification(null);
+    }
+    
+    // Use a small delay to ensure the DOM updates
+    setTimeout(() => {
+      setNotification({ title, message, type });
+      setTimeout(() => setNotification(null), 3000);
+    }, 50);
   };
 
   const closeNotification = () => setNotification(null);
@@ -388,65 +565,102 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     }
   };
 
-  const startPreparing = async (orderId) => {
-    if (!confirm(`Start preparing order #${orderId}?`)) return;
-    
+  // Unified function to update order status
+  const updateOrderStatus = async (orderId, action) => {
     setProcessingOrder(orderId);
     
+    const endpoint = action === 'start' ? 'start' : 'ready';
+    const successMessage = action === 'start' 
+      ? { title: '✅ Started', message: `Order #${orderId} is now preparing` }
+      : { title: '✅ Ready for Pickup', message: `Order #${orderId} is ready for pickup` };
+    const newStatus = action === 'start' ? 'preparing' : 'ready';
+    
     try {
-      const response = await fetch(`/admin/kitchen/orders/${orderId}/start`, {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout
+      
+      const response = await fetch(`/admin/kitchen/orders/${orderId}/${endpoint}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
+          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content'),
+          'Accept': 'application/json'
         },
+        signal: controller.signal
       });
       
-      const data = await response.json();
+      clearTimeout(timeoutId);
+      
+      // Check response status first
+      if (!response.ok) {
+        if (response.status === 419) {
+          showNotification('⚠️ Session Expired', 'Please refresh the page and try again', 'error');
+          return;
+        }
+        throw new Error(`Server error (${response.status})`);
+      }
+      
+      // Only try to parse JSON if response is valid
+      let data;
+      try {
+        data = await response.json();
+      } catch (e) {
+        console.error('Failed to parse response:', e);
+        showNotification('⚠️ Error', 'Invalid server response', 'error');
+        return;
+      }
       
       if (data.success) {
-        setKitchenOrders(prev => prev.map(order => 
-          order.id === orderId ? { ...order, kitchen_status: 'preparing' } : order
-        ));
-        showNotification('✅ Started', `Order #${orderId} is now preparing`, 'success');
+        setKitchenOrders(prev => prev.map(order => {
+          if (order.id !== orderId) return order;
+          const updatedItems = (order.items || []).map(item => ({
+            ...item,
+            kitchen_status: newStatus,
+          }));
+          return { ...order, kitchen_status: newStatus, items: updatedItems };
+        }));
+        showNotification(successMessage.title, successMessage.message, 'success');
+      } else {
+        showNotification('⚠️ Error', data.message || 'Failed to update order', 'error');
       }
     } catch (error) {
-      console.error('Error:', error);
-      showNotification('❌ Error', 'Failed to start order', 'error');
+      if (error.name === 'AbortError') {
+        showNotification('⏱️ Timeout', 'Request took too long. Please try again.', 'error');
+      } else {
+        console.error('Error:', error);
+        showNotification('❌ Error', 'Failed to update order', 'error');
+      }
     } finally {
       setProcessingOrder(null);
+      setConfirmModal({ show: false, orderId: null, action: null, message: '' });
     }
   };
 
-  // Mark order as ready for pickup
-  const markReady = async (orderId) => {
-    if (!confirm(`Mark order #${orderId} as READY FOR PICKUP?`)) return;
-    
-    setProcessingOrder(orderId);
-    
-    try {
-      const response = await fetch(`/admin/kitchen/orders/${orderId}/ready`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
-        },
-      });
-      
-      const data = await response.json();
-      
-      if (data.success) {
-        setKitchenOrders(prev => prev.map(order => 
-          order.id === orderId ? { ...order, kitchen_status: 'ready' } : order
-        ));
-        showNotification('✅ Ready for Pickup', `Order #${orderId} is ready for pickup`, 'success');
-      }
-    } catch (error) {
-      console.error('Error:', error);
-      showNotification('❌ Error', 'Failed to mark order as ready', 'error');
-    } finally {
-      setProcessingOrder(null);
+  // Request confirmation for order actions
+  const stopAlarm = () => {
+    if (alarmStopTimerRef.current) {
+      clearTimeout(alarmStopTimerRef.current);
+      alarmStopTimerRef.current = null;
     }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current.loop = false;
+    }
+  };
+
+  const requestConfirmation = (orderId, action) => {
+    if (action === 'start') stopAlarm(); // stop buzzer when staff acknowledges new order
+    const message = action === 'start' 
+      ? `Start preparing order #${orderId}?`
+      : `Mark order #${orderId} as READY FOR PICKUP?`;
+    
+    setConfirmModal({
+      show: true,
+      orderId,
+      action,
+      message
+    });
   };
 
   const refreshOrders = () => {
@@ -521,21 +735,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     </div>
   );
 
-  // Format time to Philippine time
-  const formatPHTime = (timeString) => {
-    if (!timeString) return '';
-    try {
-      const date = new Date(timeString);
-      return date.toLocaleTimeString('en-PH', { 
-        hour: '2-digit', 
-        minute: '2-digit',
-        hour12: true,
-        timeZone: 'Asia/Manila'
-      });
-    } catch {
-      return timeString;
-    }
-  };
+  // Format time to Philippine time - using phTime.js utility
 
   // Check if order is hotel
   const isHotelOrder = (order) => {
@@ -543,171 +743,134 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   };
 
   const OrderCard = ({ order }) => {
+    const [expanded, setExpanded] = useState(false);
+
     if (!order) return null;
     if (!order.items || !Array.isArray(order.items)) {
       order.items = [];
     }
-    
+
+    const itemSummary = order.items.map(i => `${i.quantity}x ${i.name}`).join(', ');
+
     return (
-      <div 
-        className={`bg-white rounded-xl shadow-md overflow-hidden border-2 transition-all hover:shadow-lg ${
-          order.kitchen_status === 'pending' ? 'border-red-400' :
-          order.kitchen_status === 'preparing' ? 'border-yellow-400' :
-          order.kitchen_status === 'ready' ? 'border-blue-400' :
-          order.kitchen_status === 'completed' ? 'border-green-400' :
+      <div
+        className={`bg-white rounded-lg shadow-sm overflow-hidden border transition-all hover:shadow-md ${
+          getLocalStatus(order) === 'pending' ? 'border-red-400' :
+          getLocalStatus(order) === 'preparing' ? 'border-yellow-400' :
+          getLocalStatus(order) === 'ready' ? 'border-blue-400' :
+          getLocalStatus(order) === 'completed' ? 'border-green-400' :
           'border-gray-200'
         }`}
       >
-        <div className={`p-4 ${getStatusColor(order.kitchen_status)}`}>
-          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-4">
-            <div className="flex-1">
-              <div className="flex items-center gap-2 mb-2 flex-wrap">
-                <h3 className="font-bold text-lg text-white">
-                  {order.order_number}
-                </h3>
-                <span className="px-2 py-1 text-xs font-medium rounded-full bg-white/20 text-white capitalize">
-                  {order.order_type?.replace('_', ' ') || 'Takeout'}
-                </span>
-                {isHotelOrder(order) && (
-                  <span className="px-2 py-1 text-xs font-medium rounded-full bg-amber-500 text-white flex items-center gap-1">
-                    <Building2 className="w-3 h-3" />
-                    HOTEL
-                  </span>
-                )}
-              </div>
-              
-              {isHotelOrder(order) && order.room_number && (
-                <div className="mb-2 text-white/90 text-sm">
-                  🏨 Room: {order.room_number}
-                </div>
-              )}
-              
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/20 text-white">
-                  {getStatusIcon(order.kitchen_status)}
-                  <span className="font-medium capitalize">
-                    {order.kitchen_status === 'ready' ? 'Ready to Pickup' : order.kitchen_status}
-                  </span>
-                </div>
-                
-                <div className="flex items-center gap-1.5 text-white/80">
-                  <Clock className="w-4 h-4" />
-                  <span className="text-sm">{formatPHTime(order.created_at)}</span>
-                </div>
-              </div>
+        {/* Compact header row */}
+        <div className={`px-3 py-2.5 ${getStatusColor(getLocalStatus(order))} flex items-center gap-2`}>
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <span className="font-bold text-white text-sm whitespace-nowrap">{order.order_number}</span>
+            <span className="px-1.5 py-0.5 text-xs rounded-full bg-white/20 text-white capitalize whitespace-nowrap">
+              {order.order_type?.replace('_', ' ') || 'Takeout'}
+            </span>
+            {isHotelOrder(order) && (
+              <span className="px-1.5 py-0.5 text-xs rounded-full bg-amber-500 text-white flex items-center gap-0.5 whitespace-nowrap">
+                <Building2 className="w-2.5 h-2.5" />
+                {order.room_number ? `Rm ${order.room_number}` : 'Hotel'}
+              </span>
+            )}
+            <div className="flex items-center gap-1 text-white/70 text-xs ml-1 whitespace-nowrap">
+              <Clock className="w-3 h-3" />
+              {formatPHTime(order.created_at)}
             </div>
-            
-            <div className="flex flex-row sm:flex-col gap-3">
-              {order.kitchen_status === 'pending' && (
-                <button
-                  onClick={() => startPreparing(order.id)}
-                  disabled={processingOrder === order.id}
-                  className="px-6 py-3 bg-white text-red-600 rounded-lg hover:bg-red-100 flex items-center gap-2 transition-all disabled:opacity-50 shadow-md font-bold border-2 border-red-600 text-base hover:scale-105 active:scale-95"
-                >
-                  {processingOrder === order.id ? (
-                    <RefreshCw className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <Play className="w-5 h-5" />
-                  )}
-                  START
-                </button>
-              )}
-              
-              {order.kitchen_status === 'preparing' && (
-                <button
-                  onClick={() => markReady(order.id)}
-                  disabled={processingOrder === order.id}
-                  className="px-6 py-3 bg-white text-blue-600 rounded-lg hover:bg-blue-100 flex items-center gap-2 transition-all disabled:opacity-50 shadow-md font-bold border-2 border-blue-600 text-base hover:scale-105 active:scale-95"
-                >
-                  {processingOrder === order.id ? (
-                    <RefreshCw className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <Package className="w-5 h-5" />
-                  )}
-                  READY TO PICKUP
-                </button>
-              )}
-              
-              {order.kitchen_status === 'ready' && (
-                <button
-                  disabled
-                  className="px-6 py-3 bg-blue-100 text-blue-700 rounded-lg flex items-center gap-2 cursor-not-allowed opacity-90 border-2 border-blue-600 font-bold text-base shadow-md"
-                >
-                  <Package className="w-5 h-5" />
-                  READY ✓
-                </button>
-              )}
-              
-              {order.kitchen_status === 'completed' && (
-                <button
-                  disabled
-                  className="px-6 py-3 bg-gray-200 text-green-700 rounded-lg flex items-center gap-2 cursor-not-allowed opacity-90 border-2 border-green-600 font-bold text-base shadow-md"
-                >
-                  <CheckCircle className="w-5 h-5" />
-                  DONE ✓
-                </button>
-              )}
-            </div>
+          </div>
+
+          {/* Action button */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {getLocalStatus(order) === 'pending' && (
+              <button
+                onClick={() => requestConfirmation(order.id, 'start')}
+                disabled={processingOrder === order.id}
+                className="px-3 py-1.5 bg-white text-red-600 rounded-md hover:bg-red-50 flex items-center gap-1 transition-all disabled:opacity-50 font-bold text-xs border border-red-600 hover:scale-105 active:scale-95"
+              >
+                {processingOrder === order.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                START
+              </button>
+            )}
+            {getLocalStatus(order) === 'preparing' && (
+              <button
+                onClick={() => requestConfirmation(order.id, 'ready')}
+                disabled={processingOrder === order.id}
+                className="px-3 py-1.5 bg-white text-blue-600 rounded-md hover:bg-blue-50 flex items-center gap-1 transition-all disabled:opacity-50 font-bold text-xs border border-blue-600 hover:scale-105 active:scale-95"
+              >
+                {processingOrder === order.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Package className="w-3.5 h-3.5" />}
+                READY
+              </button>
+            )}
+            {getLocalStatus(order) === 'ready' && (
+              <span className="px-3 py-1.5 bg-blue-100 text-blue-700 rounded-md text-xs font-bold border border-blue-400 opacity-90">READY ✓</span>
+            )}
+            {getLocalStatus(order) === 'completed' && (
+              <span className="px-3 py-1.5 bg-gray-100 text-green-700 rounded-md text-xs font-bold border border-green-400 opacity-90">DONE ✓</span>
+            )}
+
+            {/* Expand toggle */}
+            <button
+              onClick={() => setExpanded(v => !v)}
+              className="p-1.5 rounded-md bg-white/20 hover:bg-white/30 text-white transition-colors"
+              title={expanded ? 'Collapse' : 'View items'}
+            >
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+            </button>
           </div>
         </div>
-        
-        <div className="p-4 border-t border-gray-200">
-          <div className="flex items-center gap-2 mb-3">
-            <ChefHat className="w-5 h-5 text-gray-600" />
-            <span className="font-medium text-gray-900">
-              Items ({order.items.length})
-            </span>
-          </div>
-          
-          {order.items.length === 0 ? (
-            <div className="text-center py-6 text-gray-500 bg-gray-50 rounded-lg">
-              No kitchen items
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3">
-              {order.items.map((item) => (
-                <div 
-                  key={item.id} 
-                  className={`p-3 rounded-lg border ${
-                    item.kitchen_status === 'completed' 
-                      ? 'bg-green-50 border-green-200' 
-                      : item.kitchen_status === 'preparing'
-                      ? 'bg-yellow-50 border-yellow-200'
-                      : item.kitchen_status === 'ready'
-                      ? 'bg-blue-50 border-blue-200'
-                      : 'bg-red-50 border-red-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="p-1.5 bg-white rounded-lg">
-                      {getItemIcon(item.name)}
-                    </div>
+
+        {/* Item summary (always visible) */}
+        <div className="px-3 py-1.5 flex items-center gap-2 bg-gray-50 border-b border-gray-100">
+          <ChefHat className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+          <span className="text-xs text-gray-600 truncate">
+            <span className="font-medium text-gray-700">{order.items.length} item{order.items.length !== 1 ? 's' : ''}:</span>{' '}
+            {itemSummary || 'No items'}
+          </span>
+        </div>
+
+        {/* Collapsible item details */}
+        {expanded && (
+          <div className="px-3 py-2.5">
+            {order.items.length === 0 ? (
+              <div className="text-center py-4 text-gray-400 text-sm bg-gray-50 rounded-lg">No kitchen items</div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {order.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
+                      item.kitchen_status === 'completed' ? 'bg-green-50 border-green-200' :
+                      item.kitchen_status === 'preparing' ? 'bg-yellow-50 border-yellow-200' :
+                      item.kitchen_status === 'ready' ? 'bg-blue-50 border-blue-200' :
+                      'bg-red-50 border-red-200'
+                    }`}
+                  >
+                    <div className="p-1 bg-white rounded shrink-0">{getItemIcon(item.name)}</div>
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-center gap-2">
-                        <span className="font-medium text-gray-900 truncate">
-                          {item.quantity}x {item.name}
-                        </span>
+                        <span className="font-medium text-gray-900 text-sm truncate">{item.quantity}x {item.name}</span>
                         {getStatusBadge(item.kitchen_status)}
                       </div>
                       {item.notes && (
-                        <p className="text-xs text-amber-600 mt-1 italic flex items-center gap-1 bg-amber-50 p-1 rounded">
-                          <MessageSquare className="w-3 h-3" />
+                        <p className="text-xs text-amber-600 mt-0.5 italic flex items-center gap-1 bg-amber-50 px-1.5 py-0.5 rounded">
+                          <MessageSquare className="w-3 h-3 shrink-0" />
                           {item.notes}
                         </p>
                       )}
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-          
-          {order.notes && (
-            <div className="mt-3 p-3 bg-gray-50 rounded-lg text-sm text-gray-700 border border-gray-200">
-              <span className="font-medium">Order Notes:</span> {order.notes}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+            {order.notes && (
+              <div className="mt-2 px-3 py-2 bg-gray-50 rounded-lg text-xs text-gray-700 border border-gray-200">
+                <span className="font-medium">Notes:</span> {order.notes}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -801,24 +964,91 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                   </p>
                 </div>
               </div>
-             
+
+              {/* Header-level controls */}
+              <div className="flex items-center gap-2">
+                <ConnectionStatusBadge />
+                <button
+                  onClick={() => setShowControlPanel(!showControlPanel)}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-all border ${
+                    showControlPanel
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  <ChefHat className="w-4 h-4" />
+                  Controls
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showControlPanel ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center gap-3">
-              {/* DATE FILTER DROPDOWN */}
-              <div className="relative">
+          </div>
+
+          {/* DASHBOARD CONTROL PANEL */}
+          {showControlPanel && (
+            <div className="mb-6 flex flex-wrap items-center gap-3 p-4 bg-white rounded-xl border border-gray-200 shadow-sm">
+              {/* Audio Status */}
+              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border ${
+                audioSystemReady
+                  ? 'bg-green-50 text-green-700 border-green-200'
+                  : 'bg-red-50 text-red-700 border-red-200'
+              }`}>
+                <div className={`w-2 h-2 rounded-full ${audioSystemReady ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+                Audio {audioSystemReady ? 'Ready' : 'Not Ready'}
+              </div>
+
+              <div className="w-px h-5 bg-gray-200" />
+
+              {/* Sound Toggle */}
+              <button
+                onClick={toggleSound}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors ${
+                  soundEnabled
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-gray-100 text-gray-500 border-gray-200 hover:bg-gray-200'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                Sound {soundEnabled ? 'On' : 'Off'}
+              </button>
+
+              {/* Test Alarm */}
+              <button
+                onClick={testAlarm}
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors"
+              >
+                <Bell className="w-4 h-4" />
+                Test Alarm
+              </button>
+
+              <div className="w-px h-5 bg-gray-200" />
+
+              {/* Fullscreen */}
+              <button
+                onClick={toggleFullscreen}
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 transition-colors"
+              >
+                {isFullScreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                {isFullScreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              </button>
+
+              <div className="w-px h-5 bg-gray-200" />
+
+              {/* Date Filter inside Controls */}
+              <div className="relative" ref={datePickerRef}>
                 <button
                   onClick={() => setShowDatePicker(!showDatePicker)}
-                  className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 transition-colors"
                 >
-                  <Filter className="w-4 h-4 text-gray-600" />
-                  <span className="text-sm font-medium text-gray-700">{getDateRangeDisplay()}</span>
-                  <ChevronsUpDown className="w-4 h-4 text-gray-500" />
+                  <Filter className="w-4 h-4" />
+                  <span>{getDateRangeDisplay()}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showDatePicker ? 'rotate-180' : ''}`} />
                 </button>
 
                 {showDatePicker && (
-                  <div className="absolute top-full left-0 mt-2 z-50 bg-white rounded-lg shadow-xl border border-gray-200 p-4 min-w-[300px]">
-                    <div className="space-y-2">
+                  <div className="absolute top-full right-0 mt-2 z-50 bg-white rounded-lg shadow-xl border border-gray-200 p-3 min-w-[260px]">
+                    <div className="space-y-1">
                       {dateFilterOptions.map((option) => {
                         const Icon = option.icon;
                         return (
@@ -845,167 +1075,59 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                         );
                       })}
                     </div>
+
+                    {dateFilter === 'custom' && (
+                      <div className="mt-3 pt-3 border-t border-gray-100">
+                        <p className="text-xs font-medium text-gray-500 mb-2">Custom Range</p>
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-gray-500 w-8">From</span>
+                            <DatePicker
+                              selected={customDateRange.from}
+                              onChange={(date) => {
+                                if (date) {
+                                  setCustomDateRange(prev => ({
+                                    ...prev,
+                                    from: date,
+                                    to: date > prev.to ? date : prev.to
+                                  }));
+                                }
+                              }}
+                              selectsStart
+                              startDate={customDateRange.from}
+                              endDate={customDateRange.to}
+                              className="flex-1 px-2 py-1.5 text-sm border border-gray-300 rounded-md w-full"
+                              dateFormat="MMM d, yyyy"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-gray-500 w-8">To</span>
+                            <DatePicker
+                              selected={customDateRange.to}
+                              onChange={(date) => {
+                                if (date) {
+                                  setCustomDateRange(prev => ({ ...prev, to: date }));
+                                }
+                              }}
+                              selectsEnd
+                              startDate={customDateRange.from}
+                              endDate={customDateRange.to}
+                              minDate={customDateRange.from}
+                              className="flex-1 px-2 py-1.5 text-sm border border-gray-300 rounded-md w-full"
+                              dateFormat="MMM d, yyyy"
+                            />
+                          </div>
+                          <button
+                            onClick={handleCustomRangeApply}
+                            className="mt-1 w-full px-3 py-1.5 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
+                          >
+                            Apply Range
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-
-              {/* CUSTOM DATE RANGE PICKER */}
-              {dateFilter === 'custom' && (
-                <div className="flex items-center gap-2 p-2 bg-white border border-gray-300 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <CalendarDays className="w-4 h-4 text-gray-500" />
-                    <span className="text-sm text-gray-700">
-                      {format(customDateRange.from, 'MMM d, yyyy')}
-                    </span>
-                    <span className="text-gray-400">→</span>
-                    <span className="text-sm text-gray-700">
-                      {format(customDateRange.to, 'MMM d, yyyy')}
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <DatePicker
-                      selected={customDateRange.from}
-                      onChange={(date) => {
-                        if (date) {
-                          setCustomDateRange({
-                            from: date,
-                            to: customDateRange.to
-                          });
-                        }
-                      }}
-                      selectsStart
-                      startDate={customDateRange.from}
-                      endDate={customDateRange.to}
-                      className="absolute opacity-0 w-0 h-0"
-                    />
-                    <DatePicker
-                      selected={customDateRange.to}
-                      onChange={(date) => {
-                        if (date) {
-                          setCustomDateRange({
-                            from: customDateRange.from,
-                            to: date
-                          });
-                        }
-                      }}
-                      selectsEnd
-                      startDate={customDateRange.from}
-                      endDate={customDateRange.to}
-                      minDate={customDateRange.from}
-                      className="absolute opacity-0 w-0 h-0"
-                    />
-                    <button
-                      onClick={() => setShowDatePicker(!showDatePicker)}
-                      className="text-blue-600 hover:text-blue-700 text-sm font-medium"
-                    >
-                      Edit
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* QUICK FILTER BADGES */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleFilterChange('today')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                    dateFilter === 'today'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  Today
-                </button>
-                <button
-                  onClick={() => handleFilterChange('this_week')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                    dateFilter === 'this_week'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  This Week
-                </button>
-                <button
-                  onClick={() => handleFilterChange('this_month')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                    dateFilter === 'this_month'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  This Month
-                </button>
-
-                {/* Control Panel Toggle Button */}
-                <button
-                  onClick={() => setShowControlPanel(!showControlPanel)}
-                  className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-2 ${
-                    showControlPanel
-                      ? 'bg-indigo-600 text-white shadow-lg'
-                      : 'bg-gray-800 text-white hover:bg-gray-900'
-                  }`}
-                >
-                  <span>{showControlPanel ? '▲' : '▼'}</span>
-                  <span>Dashboard Controls</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* DASHBOARD CONTROL PANEL */}
-          {showControlPanel && (
-            <div className="mb-6 p-6 bg-gradient-to-r from-indigo-50 to-blue-50 rounded-xl border-2 border-indigo-200 shadow-lg">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-                {/* Audio Status */}
-                <div className="bg-white rounded-xl p-4 border-2 border-yellow-300 shadow-md">
-                  <div className="text-center">
-                    <p className="text-xs text-gray-600 font-semibold uppercase">Audio Status</p>
-                    <div className={`mt-2 inline-flex items-center gap-2 px-3 py-2 rounded-full font-bold text-sm ${
-                      audioSystemReady ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
-                    }`}>
-                      <div className={`w-2.5 h-2.5 rounded-full ${audioSystemReady ? 'bg-green-600 animate-pulse' : 'bg-red-600'}`}></div>
-                      {audioSystemReady ? '✓ Ready' : '✗ Not Ready'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Control Buttons */}
-                <div className="bg-white rounded-xl p-4 border-2 border-cyan-300 shadow-md">
-                  <div className="space-y-2">
-                    <button
-                      onClick={toggleSound}
-                      className={`w-full px-3 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                        soundEnabled
-                          ? 'bg-green-500 hover:bg-green-600 text-white'
-                          : 'bg-red-500 hover:bg-red-600 text-white'
-                      }`}
-                    >
-                      {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                      {soundEnabled ? 'Sound ON' : 'Sound OFF'}
-                    </button>
-                    
-                    <button
-                      onClick={testAlarm}
-                      className="w-full px-3 py-2 rounded-lg font-bold text-sm bg-yellow-500 hover:bg-yellow-600 text-white flex items-center justify-center gap-2 transition-all"
-                    >
-                      <Bell className="w-4 h-4" />
-                      Test Alarm
-                    </button>
-                    
-                    <button
-                      onClick={toggleFullscreen}
-                      className={`w-full px-3 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                        isFullScreen
-                          ? 'bg-red-500 hover:bg-red-600 text-white'
-                          : 'bg-cyan-500 hover:bg-cyan-600 text-white'
-                      }`}
-                    >
-                      {isFullScreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-                      {isFullScreen ? 'Exit Full' : 'Full Screen'}
-                    </button>
-                  </div>
-                </div>
               </div>
             </div>
           )}
@@ -1087,7 +1209,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
           <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6">
             {activeTab === 'pending' && (
               <div>
-                <div className="flex justify-between items-center mb-6">
+                <div className="flex justify-between items-center mb-3">
                   <div>
                     <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                       <AlertOctagon className="w-5 h-5 text-red-500" />
@@ -1101,7 +1223,8 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                     <button
                       onClick={() => {
                         if (confirm('Start preparing ALL pending orders?')) {
-                          pendingOrders.forEach(order => order && startPreparing(order.id));
+                          stopAlarm();
+                          pendingOrders.forEach(order => order && updateOrderStatus(order.id, 'start'));
                         }
                       }}
                       className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center gap-2 transition-colors shadow-sm"
@@ -1126,7 +1249,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                       {currentOrders.map(order => (
                         <OrderCard key={order.id} order={order} />
                       ))}
@@ -1139,7 +1262,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
             {activeTab === 'preparing' && (
               <div>
-                <div className="mb-6">
+                <div className="mb-3">
                   <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                     <Construction className="w-5 h-5 text-yellow-500" />
                     Preparing Orders
@@ -1163,7 +1286,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                       {currentOrders.map(order => (
                         <OrderCard key={order.id} order={order} />
                       ))}
@@ -1176,7 +1299,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
             {activeTab === 'ready' && (
               <div>
-                <div className="mb-6">
+                <div className="mb-3">
                   <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                     <Package className="w-5 h-5 text-blue-500" />
                     Ready to Pickup Orders
@@ -1200,7 +1323,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                       {currentOrders.map(order => (
                         <OrderCard key={order.id} order={order} />
                       ))}
@@ -1213,7 +1336,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
             {activeTab === 'completed' && (
               <div>
-                <div className="mb-6">
+                <div className="mb-3">
                   <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                     <BadgeCheck className="w-5 h-5 text-green-500" />
                     Completed Orders
@@ -1237,7 +1360,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                       {currentOrders.map(order => (
                         <OrderCard key={order.id} order={order} />
                       ))}
@@ -1252,6 +1375,53 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
         </div>
       </div>
+
+      {/* Unified Confirmation Modal */}
+      {confirmModal.show && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-sm w-full">
+            <div className="p-6 border-b border-gray-200">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-yellow-100 rounded-full">
+                  <AlertCircle className="w-6 h-6 text-yellow-600" />
+                </div>
+                <h3 className="text-lg font-bold text-gray-900">
+                  {confirmModal.action === 'start' ? 'Start Preparing' : 'Ready for Pickup'}
+                </h3>
+              </div>
+            </div>
+
+            <div className="p-6">
+              <p className="text-gray-700 text-center">
+                {confirmModal.message}
+              </p>
+            </div>
+
+            <div className="p-6 border-t border-gray-200 flex justify-end gap-3">
+              <button
+                onClick={() => setConfirmModal({ show: false, orderId: null, action: null, message: '' })}
+                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => updateOrderStatus(confirmModal.orderId, confirmModal.action)}
+                disabled={processingOrder === confirmModal.orderId}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium disabled:opacity-50 flex items-center gap-2"
+              >
+                {processingOrder === confirmModal.orderId ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Processing...
+                  </>
+                ) : (
+                  'Confirm'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <style>{`
         @keyframes slide-in {

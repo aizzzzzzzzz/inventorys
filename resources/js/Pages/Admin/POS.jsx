@@ -61,8 +61,16 @@ import {
     BadgePercent,
     Briefcase,
     Building2,
-    MessageSquare
+    MessageSquare,
+    Settings,
+    User,
+    UserCircle,
+    Heart,
+    Gift
 } from 'lucide-react';
+import ReceiptPrint from '@/Components/ReceiptPrint';
+import CashDrawerModal from '@/Components/CashDrawerModal';
+import { nowPH, formatPHTime, formatPHDate } from '@/utils/phTime';
 
 // Category icons mapping
 const categoryIcons = {
@@ -114,6 +122,24 @@ const PAYMENT_METHODS = [
 ];
 
 // Price formatting
+// Read CSRF token — tries meta tag first, then Inertia shared data
+const getCsrf = () => {
+    // 1. Standard Laravel meta tag (most reliable)
+    const meta = document.querySelector('meta[name="csrf-token"]')?.content;
+    if (meta) return meta;
+    // 2. Inertia puts it on the page data attribute
+    const pageData = document.getElementById('app')?.dataset?.page;
+    if (pageData) {
+        try {
+            const parsed = JSON.parse(pageData);
+            if (parsed?.props?.csrf_token) return parsed.props.csrf_token;
+        } catch {}
+    }
+    // 3. Last resort — read from cookie (for Sanctum/Axios setup)
+    const match = document.cookie.split('; ').find(r => r.startsWith('XSRF-TOKEN='));
+    return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : '';
+};
+
 const formatPrice = (price) => {
     if (price === null || price === undefined || price === '') return '0.00';
     const numPrice = Number(price);
@@ -121,39 +147,24 @@ const formatPrice = (price) => {
     return numPrice.toFixed(2);
 };
 
-// Philippine time formatting
-const formatPhilippineTime = (dateString) => {
-    if (!dateString) return '';
-    try {
-        const date = new Date(dateString);
-        return date.toLocaleTimeString('en-PH', { 
-            hour: '2-digit', 
-            minute: '2-digit',
-            hour12: true,
-            timeZone: 'Asia/Manila'
-        });
-    } catch (e) {
-        return '';
+// Philippine time formatting - using phTime.js utility
+// formatPhilippineTime is replaced by formatPHTime from phTime.js
+
+const getCurrentUnixSeconds = () => Math.floor(Date.now() / 1000);
+
+const normalizeMenuTimestamp = (value) => {
+    const numericValue = Number(value);
+
+    if (!Number.isFinite(numericValue) || numericValue <= 0) {
+        return 0;
     }
-};
 
-const getCurrentPhilippineTime = () => {
-    return new Date().toLocaleTimeString('en-PH', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: true,
-        timeZone: 'Asia/Manila'
-    });
-};
+    // Accept seconds or milliseconds and always keep seconds in state.
+    if (numericValue > 9999999999) {
+        return Math.floor(numericValue / 1000);
+    }
 
-const getCurrentPhilippineDate = () => {
-    return new Date().toLocaleDateString('en-PH', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        timeZone: 'Asia/Manila'
-    });
+    return Math.floor(numericValue);
 };
 
 // Get image URL helper function
@@ -182,16 +193,19 @@ const CATEGORY_GROUPS = {
 
 export default function POS({ 
     categories: initialCategories = [], 
+    kitchenCategories: initialKitchenCategories = [],
     paymentMethods: initialPaymentMethods = [],
     pendingOrders: initialPendingOrders = [],
     readyOrders = [],
     appName = 'Restaurant POS',
+    menuLastUpdated = 0,
     flash = {}
 }) {
-    const { auth } = usePage().props;
+    const { auth, csrf_token: csrfToken } = usePage().props;
     
     // ============ STATE MANAGEMENT ============
     const [categories, setCategories] = useState(initialCategories);
+    const [kitchenCategories, setKitchenCategories] = useState(initialKitchenCategories);
     const [pendingOrders, setPendingOrders] = useState(initialPendingOrders);
     const [orderItems, setOrderItems] = useState([]);
     const [activeCategory, setActiveCategory] = useState('all');
@@ -208,6 +222,13 @@ export default function POS({
     const [showOnlyAvailable, setShowOnlyAvailable] = useState(true);
     const [isLoading, setIsLoading] = useState(false);
     const [processingOrder, setProcessingOrder] = useState(null);
+    const [pendingReceipt, setPendingReceipt] = useState(null);
+    const pendingReceiptRef = useRef(null);
+
+    // Cash drawer / shift reconciliation
+    const [cashDrawerMode, setCashDrawerMode] = useState(null); // 'open' | 'close' | null
+    const [cashSession, setCashSession] = useState(null);
+    const [cashLoading, setCashLoading] = useState(false);
     const [notification, setNotification] = useState(null);
     const [readyOrderNotifications, setReadyOrderNotifications] = useState([]);
     const [successOrder, setSuccessOrder] = useState(null);
@@ -225,27 +246,42 @@ export default function POS({
     // Auto-refresh state
     const [isPollingActive, setIsPollingActive] = useState(true);
     const [pollingStats, setPollingStats] = useState({ menu: 0, orders: 0, errors: 0 });
-    const [lastMenuUpdate, setLastMenuUpdate] = useState(Date.now());
-    const [lastOrderUpdate, setLastOrderUpdate] = useState(Date.now());
     
     // Modal states
     const [showPaymentModal, setShowPaymentModal] = useState(false);
     const [showDiscountModal, setShowDiscountModal] = useState(false);
+    const [showPriceChoiceModal, setShowPriceChoiceModal] = useState(false);
+    const [selectedDualPriceItem, setSelectedDualPriceItem] = useState(null);
+
+    // Drink variant modal (size + temperature)
+    const [showVariantModal, setShowVariantModal] = useState(false);
+    const [selectedVariantItem, setSelectedVariantItem] = useState(null);
     const [selectedPaymentMethod, setSelectedPaymentMethod] = useState(null);
     const [cashAmount, setCashAmount] = useState('');
+    const [cashName, setCashName] = useState('');
     const [modalPeopleCount, setModalPeopleCount] = useState(1);
     const [modalCardsPresented, setModalCardsPresented] = useState(0);
     const [modalIsEmployee, setModalIsEmployee] = useState(false);
+    const [modalIsPersonal, setModalIsPersonal] = useState(false);
+    const [personalInfo, setPersonalInfo] = useState({ name: '', reason: '' });
+    const [employeeInfo, setEmployeeInfo] = useState({ name: '', id: '' });
     
     // Refs
     const audioRef = useRef(null);
     const menuPollTimeoutRef = useRef(null);
     const orderPollTimeoutRef = useRef(null);
     const mountedRef = useRef(true);
+    const menuPollInFlightRef = useRef(false);
+    const orderPollInFlightRef = useRef(false);
+    const pollingErrorsRef = useRef(0);
+    const lastMenuUpdateRef = useRef(normalizeMenuTimestamp(menuLastUpdated));
+    const lastOrderUpdateRef = useRef(Date.now());
+    const pendingOrdersRef = useRef(initialPendingOrders);
+    const readyNotifiedOrderIdsRef = useRef(new Set());
     
     // Current time state for header
-    const [currentTime, setCurrentTime] = useState(getCurrentPhilippineTime());
-    const [currentDate, setCurrentDate] = useState(getCurrentPhilippineDate());
+    const [currentTime, setCurrentTime] = useState(formatPHTime(nowPH()));
+    const [currentDate, setCurrentDate] = useState(formatPHDate(nowPH()));
 
     // Initialize audio
     useEffect(() => {
@@ -263,8 +299,8 @@ export default function POS({
     // Update time every second
     useEffect(() => {
         const timer = setInterval(() => {
-            setCurrentTime(getCurrentPhilippineTime());
-            setCurrentDate(getCurrentPhilippineDate());
+            setCurrentTime(formatPHTime(nowPH()));
+            setCurrentDate(formatPHDate(nowPH()));
         }, 1000);
         
         return () => clearInterval(timer);
@@ -279,14 +315,57 @@ export default function POS({
         };
     }, []);
 
+    // Check for open cash session on mount — show open-shift modal if none
+    useEffect(() => {
+        const role = auth?.user?.role;
+        if (!['cashier', 'resto'].includes(role)) return; // only enforce for cashier roles
+        fetch('/cashier/cash-session/current', {
+            headers: { 'Accept': 'application/json' },
+        })
+            .then(r => r.json())
+            .then(data => {
+                if (data.session) {
+                    setCashSession(data.session);
+                } else {
+                    setCashDrawerMode('open'); // no open session — must declare float
+                }
+            })
+            .catch(() => {}); // fail silently; don't block POS on network error
+    }, []);
+
+    // Keep local state synced when Inertia props are refreshed after actions.
+    useEffect(() => {
+        setCategories(initialCategories);
+    }, [initialCategories]);
+
+    useEffect(() => {
+        setKitchenCategories(initialKitchenCategories);
+    }, [initialKitchenCategories]);
+
+    useEffect(() => {
+        setPendingOrders(initialPendingOrders);
+        pendingOrdersRef.current = initialPendingOrders;
+    }, [initialPendingOrders]);
+
+    useEffect(() => {
+        pendingOrdersRef.current = pendingOrders;
+    }, [pendingOrders]);
+
+    useEffect(() => {
+        const normalized = normalizeMenuTimestamp(menuLastUpdated);
+        lastMenuUpdateRef.current = normalized;
+    }, [menuLastUpdated]);
+
     // ============ PROFESSIONAL AUTO-REFRESH WITH ADAPTIVE POLLING ============
     
     // Menu polling function
     const pollMenuUpdates = useCallback(async () => {
-        if (!mountedRef.current || !isPollingActive) return;
+        if (!mountedRef.current || !isPollingActive || menuPollInFlightRef.current) return;
+        menuPollInFlightRef.current = true;
+        let nextDelay = 2000;
         
         try {
-            const response = await fetch(`/cashier/pos/menu-updates?last_update=${lastMenuUpdate}`, {
+            const response = await fetch(`/cashier/pos/menu-updates?last_update=${lastMenuUpdateRef.current}`, {
                 headers: {
                     'Accept': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest',
@@ -302,15 +381,16 @@ export default function POS({
                 if (data.success) {
                     setConnectionStatus('connected');
                     setPollingStats(prev => ({ ...prev, menu: prev.menu + 1, errors: 0 }));
+                    pollingErrorsRef.current = 0;
                     
                     if (data.updated && data.categories) {
                         setCategories(data.categories);
-                        setLastMenuUpdate(data.menu_last_updated || Date.now());
+                        if (data.kitchen_categories) {
+                            setKitchenCategories(data.kitchen_categories);
+                        }
+                        const normalizedUpdate = normalizeMenuTimestamp(data.menu_last_updated) || getCurrentUnixSeconds();
+                        lastMenuUpdateRef.current = normalizedUpdate;
                         setLastUpdate(new Date());
-                    }
-                    
-                    if (mountedRef.current && isPollingActive) {
-                        menuPollTimeoutRef.current = setTimeout(pollMenuUpdates, 2000);
                     }
                 } else {
                     throw new Error('Invalid response');
@@ -325,21 +405,25 @@ export default function POS({
             
             setConnectionStatus('disconnected');
             setPollingStats(prev => ({ ...prev, errors: prev.errors + 1 }));
-            
-            const backoffTime = Math.min(30000, 2000 * Math.pow(1.5, pollingStats.errors));
-            
+            pollingErrorsRef.current += 1;
+            nextDelay = Math.min(30000, 2000 * Math.pow(1.5, pollingErrorsRef.current));
+        } finally {
+            menuPollInFlightRef.current = false;
             if (mountedRef.current && isPollingActive) {
-                menuPollTimeoutRef.current = setTimeout(pollMenuUpdates, backoffTime);
+                if (menuPollTimeoutRef.current) clearTimeout(menuPollTimeoutRef.current);
+                menuPollTimeoutRef.current = setTimeout(pollMenuUpdates, nextDelay);
             }
         }
-    }, [lastMenuUpdate, isPollingActive, pollingStats.errors]);
+    }, [isPollingActive]);
 
     // Order polling function - checks for ready orders
     const pollOrderUpdates = useCallback(async () => {
-        if (!mountedRef.current || !isPollingActive) return;
+        if (!mountedRef.current || !isPollingActive || orderPollInFlightRef.current) return;
+        orderPollInFlightRef.current = true;
+        let nextDelay = 3000;
         
         try {
-            const response = await fetch(`/cashier/pos/order-updates?last_update=${lastOrderUpdate}`, {
+            const response = await fetch(`/cashier/pos/order-updates?last_update=${lastOrderUpdateRef.current}`, {
                 headers: {
                     'Accept': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest',
@@ -355,6 +439,7 @@ export default function POS({
                 if (data.success) {
                     setConnectionStatus('connected');
                     setPollingStats(prev => ({ ...prev, orders: prev.orders + 1, errors: 0 }));
+                    pollingErrorsRef.current = 0;
                     
                     if (data.pending_orders) {
                         // Format order numbers for display
@@ -364,37 +449,43 @@ export default function POS({
                         }));
                         
                         // Check for newly ready orders
-                        const previousOrders = pendingOrders;
+                        const previousOrders = pendingOrdersRef.current;
                         const newReadyOrders = formattedOrders.filter(newOrder => {
                             const oldOrder = previousOrders.find(o => o.id === newOrder.id);
-                            // If order was not ready before but is now ready
-                            return oldOrder && oldOrder.status !== 'ready' && newOrder.status === 'ready';
+                            const isNowReady = newOrder.status === 'ready' || newOrder.all_items_ready === true;
+                            const wasReady = oldOrder && (oldOrder.status === 'ready' || oldOrder.all_items_ready === true);
+                            return oldOrder
+                                && !wasReady
+                                && isNowReady
+                                && !readyNotifiedOrderIdsRef.current.has(newOrder.id);
                         });
                         
                         // Add new ready orders to notifications
                         if (newReadyOrders.length > 0) {
-                            setReadyOrderNotifications(prev => [
-                                ...prev,
-                                ...newReadyOrders.map(order => ({
-                                    id: order.id,
-                                    orderNumber: order.display_order_number,
-                                    customerName: order.customer_name || 'Walk-in Customer',
-                                    isHotel: order.payment_method_name === 'Hotel',
-                                    roomNumber: order.room_number,
-                                    timestamp: Date.now()
-                                }))
-                            ]);
+                            newReadyOrders.forEach(order => readyNotifiedOrderIdsRef.current.add(order.id));
+                            setReadyOrderNotifications(prev => {
+                                const existingIds = new Set(prev.map(notification => notification.id));
+                                const additions = newReadyOrders
+                                    .filter(order => !existingIds.has(order.id))
+                                    .map(order => ({
+                                        id: order.id,
+                                        orderNumber: order.display_order_number,
+                                        customerName: order.customer_name || 'Walk-in Customer',
+                                        isHotel: order.payment_method_name === 'Hotel',
+                                        roomNumber: order.room_number,
+                                        timestamp: Date.now()
+                                    }));
+
+                                return additions.length > 0 ? [...prev, ...additions] : prev;
+                            });
                         }
                         
+                        pendingOrdersRef.current = formattedOrders;
                         setPendingOrders(formattedOrders);
                     }
                     
-                    setLastOrderUpdate(Date.now());
+                    lastOrderUpdateRef.current = Date.now();
                     setLastUpdate(new Date());
-                    
-                    if (mountedRef.current && isPollingActive) {
-                        orderPollTimeoutRef.current = setTimeout(pollOrderUpdates, 3000);
-                    }
                 } else {
                     throw new Error('Invalid response');
                 }
@@ -408,19 +499,33 @@ export default function POS({
             
             setConnectionStatus('disconnected');
             setPollingStats(prev => ({ ...prev, errors: prev.errors + 1 }));
-            
-            const backoffTime = Math.min(30000, 3000 * Math.pow(1.5, pollingStats.errors));
-            
+            pollingErrorsRef.current += 1;
+            nextDelay = Math.min(30000, 3000 * Math.pow(1.5, pollingErrorsRef.current));
+        } finally {
+            orderPollInFlightRef.current = false;
             if (mountedRef.current && isPollingActive) {
-                orderPollTimeoutRef.current = setTimeout(pollOrderUpdates, backoffTime);
+                if (orderPollTimeoutRef.current) clearTimeout(orderPollTimeoutRef.current);
+                orderPollTimeoutRef.current = setTimeout(pollOrderUpdates, nextDelay);
             }
         }
-    }, [lastOrderUpdate, isPollingActive, pollingStats.errors, pendingOrders]);
+    }, [isPollingActive]);
 
     // Start polling
     useEffect(() => {
         pollMenuUpdates();
         pollOrderUpdates();
+
+        // Keep session alive — ping every 5 minutes so POS never auto-logs out
+        const keepAlive = () => {
+            fetch('/keep-alive', {
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
+                    'Accept': 'application/json',
+                },
+            }).catch(() => {});
+        };
+        const keepAliveInterval = setInterval(keepAlive, 5 * 60 * 1000);
         
         const handleVisibilityChange = () => {
             setIsPollingActive(!document.hidden);
@@ -430,6 +535,7 @@ export default function POS({
         
         return () => {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
+            clearInterval(keepAliveInterval);
             if (menuPollTimeoutRef.current) clearTimeout(menuPollTimeoutRef.current);
             if (orderPollTimeoutRef.current) clearTimeout(orderPollTimeoutRef.current);
         };
@@ -485,9 +591,22 @@ export default function POS({
     };
 
     // ============ CALCULATIONS ============
-    const calculateTotals = (people, cards, discType, discValue, isEmployeeActive, items, selectedPaymentMethod) => {
+    const calculateTotals = (people, cards, discType, discValue, isEmployeeActive, isPersonalActive, items, selectedPaymentMethod) => {
         const subtotal = items.reduce((sum, item) => sum + (Number(item.price) * item.quantity), 0);
         
+        // Personal orders are completely free — skip all other calculations
+        if (isPersonalActive) {
+            return {
+                subtotal,
+                employeeDiscount: 0,
+                cardDiscount: 0,
+                additionalDiscount: subtotal, // show full discount
+                serviceCharge: 0,
+                totalDiscount: subtotal,
+                total: 0
+            };
+        }
+
         // Step 1: Calculate employee discount if active
         let employeeDiscount = 0;
         if (isEmployeeActive) {
@@ -536,11 +655,11 @@ export default function POS({
     };
 
     const { subtotal, employeeDiscount, cardDiscount, additionalDiscount, serviceCharge, total } = calculateTotals(
-        peopleCount, cardsPresented, discount.type, discount.value, modalIsEmployee, orderItems, selectedPaymentMethod
+        peopleCount, cardsPresented, discount.type, discount.value, modalIsEmployee, modalIsPersonal, orderItems, selectedPaymentMethod
     );
 
     const modalTotals = calculateTotals(
-        modalPeopleCount, modalCardsPresented, discount.type, discount.value, modalIsEmployee, orderItems, selectedPaymentMethod
+        modalPeopleCount, modalCardsPresented, discount.type, discount.value, modalIsEmployee, modalIsPersonal, orderItems, selectedPaymentMethod
     );
 
     // ============ FILTERING ============
@@ -560,24 +679,146 @@ export default function POS({
     };
 
     const getFilteredItems = () => {
-        if (!categories || categories.length === 0) return [];
+        // Combine resto categories and kitchen categories
+        const allCategories = [...(categories || []), ...(kitchenCategories || [])];
         
-        const allItems = categories.flatMap(cat => 
+        if (allCategories.length === 0) return [];
+        
+        const allItems = allCategories.flatMap(cat => 
             (cat.items || []).map(item => ({
                 ...item,
                 category_name: cat.name,
-                category_id: cat.id
+                category_id: cat.id,
+                // source is already set by backend, default to 'resto' if not present
+                source: item.source || 'resto'
             }))
         );
 
         if (activeCategory === 'all') {
             return filterItems(allItems);
+        } else if (activeCategory.startsWith('b:')) {
+            // Both kitchen and resto share this category name — include items from both IDs
+            const ids = activeCategory.slice(2).split(',').map(String);
+            return filterItems(allItems.filter(item => ids.includes(item.category_id.toString())));
+        } else if (activeCategory.startsWith('r:') || activeCategory.startsWith('k:')) {
+            const id = activeCategory.slice(2);
+            return filterItems(allItems.filter(item => item.category_id.toString() === id));
         } else {
+            // Legacy plain numeric value fallback
             return filterItems(allItems.filter(item => item.category_id.toString() === activeCategory));
         }
     };
 
     const filteredItems = getFilteredItems();
+    const allItemsCount = [...(categories || []), ...(kitchenCategories || [])].reduce((sum, category) => sum + (category.items?.length || 0), 0);
+
+    // Map of ingredient_id -> total stock-units already committed by items currently in the cart.
+    // Recomputed whenever the cart or categories change.
+    const cartIngredientUsage = React.useMemo(() => {
+        const usage = {};
+        for (const cartItem of orderItems) {
+            let menuItem = null;
+            const lookupCategories = (cartItem.source === 'kitchen')
+                ? kitchenCategories
+                : categories;
+            for (const cat of lookupCategories) {
+                const found = cat.items?.find(i => i.id === cartItem.id);
+                if (found) { menuItem = found; break; }
+            }
+            const recipeRows = Array.isArray(menuItem?.recipe) ? menuItem.recipe : null;
+            if (!recipeRows || recipeRows.length === 0) continue;
+            const qty = cartItem.quantity || 1;
+            for (const row of recipeRows) {
+                const ingredient_id = row.ingredient_id ?? row.id;
+                if (!ingredient_id) continue;
+                const perServing = cartItem.portion === 'whole' && Number.isFinite(Number(row.qty_whole))
+                    ? Number(row.qty_whole)
+                    : Number(row.qty);
+                if (!Number.isFinite(perServing) || perServing <= 0) continue;
+                usage[ingredient_id] = (usage[ingredient_id] || 0) + perServing * qty;
+            }
+        }
+        return usage;
+    }, [orderItems, categories, kitchenCategories]);
+
+    const getEffectiveAvailable = (item, portionOverride = null) => {
+        if (!item) return null;
+
+        const portion = portionOverride || item.portion || null;
+        const servingsRaw = portion === 'whole' && item.inventory_available_servings_whole !== undefined
+            ? item.inventory_available_servings_whole
+            : item.inventory_available_servings;
+        if (servingsRaw !== null && servingsRaw !== undefined && servingsRaw !== '') {
+            const servings = Number(servingsRaw);
+            if (Number.isFinite(servings)) {
+                if (Array.isArray(item.recipe) && item.recipe.length) {
+                    let maxServingsConsumed = 0;
+                    for (const row of item.recipe) {
+                        const ingredient_id = row.ingredient_id ?? row.id;
+                        if (!ingredient_id) continue;
+                        const perServing = portion === 'whole' && Number.isFinite(Number(row.qty_whole))
+                            ? Number(row.qty_whole)
+                            : Number(row.qty);
+                        if (!Number.isFinite(perServing) || perServing <= 0) continue;
+                        const usedByCart = cartIngredientUsage[ingredient_id] || 0;
+                        maxServingsConsumed = Math.max(maxServingsConsumed, usedByCart / perServing);
+                    }
+                    return Math.max(0, Math.floor(servings - maxServingsConsumed));
+                }
+                // No recipe — subtract same-item cart quantity
+                const inCart = orderItems
+                    .filter(ci => ci.id === item.id)
+                    .reduce((sum, ci) => sum + (ci.quantity || 1), 0);
+                return Math.max(0, Math.floor(servings) - inCart);
+            }
+        }
+
+        if (item.stock_quantity === null || item.stock_quantity === undefined) {
+            return null;
+        }
+
+        const stock = Number(item.stock_quantity);
+        if (!Number.isFinite(stock)) {
+            return null;
+        }
+
+        const inCart = orderItems
+            .filter(ci => ci.id === item.id)
+            .reduce((sum, ci) => sum + (ci.quantity || 1), 0);
+        return Math.max(0, Math.floor(stock) - inCart);
+    };
+
+    const getStockUnitLabel = (item) => {
+        const servingsRaw = item?.inventory_available_servings;
+        if (servingsRaw !== null && servingsRaw !== undefined && servingsRaw !== '') {
+            return 'serving';
+        }
+        return 'item';
+    };
+
+    const isOutOfStock = (item) => {
+        if (item?.inventory_status === 'out') {
+            return true;
+        }
+        const available = getEffectiveAvailable(item, item?.portion || null);
+        return available !== null && available <= 0;
+    };
+
+    const hasDualPriceOptions = (item) => {
+        if (!item || item.pricing_type !== 'dual') {
+            return false;
+        }
+
+        const solo = Number(item.price_solo);
+        const whole = Number(item.price_whole);
+
+        return Number.isFinite(solo) && solo > 0 && Number.isFinite(whole) && whole > 0;
+    };
+
+    const closePriceChoiceModal = () => {
+        setShowPriceChoiceModal(false);
+        setSelectedDualPriceItem(null);
+    };
 
     // ============ NOTIFICATIONS ============
     const showNotification = (message, type = 'success') => {
@@ -601,24 +842,46 @@ export default function POS({
     };
 
     // ============ ORDER MANAGEMENT WITH STOCK CHECKING ============
-    const addToOrder = (item) => {
+    const addToOrder = (item, options = {}) => {
         if (item.is_available === false) {
             showNotification(`${item.name} is unavailable`, 'error');
             return;
         }
-        
-        if (item.stock_quantity !== null) {
-            const existingItem = orderItems.find(oi => oi.id === item.id);
-            const currentQuantity = existingItem ? existingItem.quantity : 0;
-            
-            if (currentQuantity + 1 > item.stock_quantity) {
-                showNotification(`Only ${item.stock_quantity} ${item.stock_quantity === 1 ? 'item' : 'items'} available`, 'error');
-                return;
-            }
+
+        if (!item.has_recipe && !item.ingredients?.length) {
+            showNotification(`${item.name} has no recipe set — contact admin`, 'error');
+            return;
         }
-        
-        const existingItemIndex = orderItems.findIndex(oi => oi.id === item.id);
-        
+
+        const selectedPortion   = options.portion     || null;
+        const selectedSize      = options.size_name   || null;
+        const selectedTemp      = options.temperature || null;
+        const rawSelectedPrice  = options.price !== undefined && options.price !== null
+            ? Number(options.price)
+            : Number(item.price);
+        const selectedPrice = Number.isFinite(rawSelectedPrice) ? rawSelectedPrice : (Number(item.price) || 0);
+        // cartKey must be unique per portion/size/temp combination
+        const variantKey = [selectedPortion, selectedSize, selectedTemp].filter(Boolean).join(':') || 'single';
+        const cartKey = `${item.id}:${variantKey}`;
+        const variantLabel = selectedSize
+            ? `${selectedSize}${selectedTemp ? ' ' + (selectedTemp === 'hot' ? 'Hot' : 'Iced') : ''}`
+            : null;
+        const displayName = variantLabel
+            ? `${item.name} (${variantLabel})`
+            : selectedPortion
+                ? `${item.name} (${selectedPortion === 'solo' ? 'Solo' : 'Whole'})`
+                : item.name;
+
+        const available = getEffectiveAvailable(item, selectedPortion);
+        const stockUnit = getStockUnitLabel(item);
+
+        if (available !== null && available <= 0) {
+            showNotification(`${item.name} is out of stock`, 'error');
+            return;
+        }
+
+        const existingItemIndex = orderItems.findIndex(oi => oi.cartKey === cartKey);
+
         if (existingItemIndex >= 0) {
             const updatedItems = [...orderItems];
             updatedItems[existingItemIndex].quantity += 1;
@@ -626,17 +889,49 @@ export default function POS({
         } else {
             setOrderItems([...orderItems, {
                 id: item.id,
-                name: item.name,
-                price: Number(item.price),
+                cartKey,
+                name: displayName,
+                baseName: item.name,
+                portion: selectedPortion,
+                size_name: selectedSize,
+                temperature: selectedTemp,
+                price: selectedPrice,
                 quantity: 1,
-                stock: item.stock_quantity,
-                originalStock: item.stock_quantity,
+                stock: available,
+                stockUnit,
+                originalStock: available,
                 image: item.image,
-                notes: ''
+                notes: '',
+                source: item.source || 'resto',
             }]);
         }
-        
-        showNotification(`${item.name} added`, 'success');
+
+        showNotification(`${displayName} added`, 'success');
+    };
+
+    const handleMenuItemClick = (item) => {
+        if (item.is_available === false || isOutOfStock(item)) {
+            return;
+        }
+
+        if (!item.has_recipe && !item.ingredients?.length) {
+            return;
+        }
+
+        // Drink with size+temp variants takes priority
+        if (item.has_sizes && Array.isArray(item.size_variants) && item.size_variants.length > 0) {
+            setSelectedVariantItem(item);
+            setShowVariantModal(true);
+            return;
+        }
+
+        if (hasDualPriceOptions(item)) {
+            setSelectedDualPriceItem(item);
+            setShowPriceChoiceModal(true);
+            return;
+        }
+
+        addToOrder(item);
     };
 
     // Open notes modal for item
@@ -672,7 +967,8 @@ export default function POS({
         }
         
         if (change > 0 && item.stock !== null && newQuantity > item.stock) {
-            showNotification(`Only ${item.stock} available`, 'warning');
+            const stockUnit = item.stockUnit || 'item';
+            showNotification(`Only ${item.stock} ${item.stock === 1 ? stockUnit : `${stockUnit}s`} available`, 'warning');
             return;
         }
         
@@ -709,33 +1005,44 @@ export default function POS({
             return;
         }
 
-        for (const cartItem of orderItems) {
+        const requestedByItemId = orderItems.reduce((acc, cartItem) => {
+            acc[cartItem.id] = (acc[cartItem.id] || 0) + cartItem.quantity;
+            return acc;
+        }, {});
+
+        for (const [itemId, requestedQty] of Object.entries(requestedByItemId)) {
             let currentStock = null;
+            let currentStockUnit = 'item';
+            let currentName = 'Item';
+
             for (const category of categories) {
-                const found = category.items?.find(i => i.id === cartItem.id);
+                const found = category.items?.find(i => i.id === Number(itemId));
                 if (found) {
-                    currentStock = found.stock_quantity;
+                    currentStock = getEffectiveAvailable(found);
+                    currentStockUnit = getStockUnitLabel(found);
+                    currentName = found.name || currentName;
                     break;
                 }
             }
-            
-            if (currentStock !== null && currentStock !== undefined) {
-                if (cartItem.quantity > currentStock) {
-                    showNotification(`Stock changed for ${cartItem.name}. Only ${currentStock} available.`, 'error');
-                    const updatedItems = orderItems.map(item => 
-                        item.id === cartItem.id ? { ...item, stock: currentStock } : item
-                    );
-                    setOrderItems(updatedItems);
-                    return;
-                }
+
+            if (currentStock !== null && currentStock !== undefined && Number(requestedQty) > currentStock) {
+                showNotification(`Stock changed for ${currentName}. Only ${currentStock} ${currentStock === 1 ? currentStockUnit : `${currentStockUnit}s`} available.`, 'error');
+                const updatedItems = orderItems.map(item =>
+                    item.id === Number(itemId) ? { ...item, stock: currentStock, stockUnit: currentStockUnit } : item
+                );
+                setOrderItems(updatedItems);
+                return;
             }
         }
 
         setModalPeopleCount(peopleCount);
         setModalCardsPresented(cardsPresented);
         setModalIsEmployee(false);
+        setModalIsPersonal(false);
+        setPersonalInfo({ name: '', reason: '' });
         setSelectedPaymentMethod(null);
         setCashAmount('');
+        setCashName('');
         setHotelInfo({ guestName: '', roomNumber: '' });
         setShowPaymentModal(true);
     };
@@ -746,36 +1053,24 @@ export default function POS({
 
     // ============ ORDER SUBMISSION ============
     const handlePlaceOrder = () => {
-        if (!selectedPaymentMethod) {
+        if (modalIsPersonal && !personalInfo.name) {
+            showNotification('Please enter a name for the personal order', 'error');
+            return;
+        }
+
+        if (!selectedPaymentMethod && !modalIsPersonal) {
             showNotification('Select payment method', 'error');
             return;
         }
 
-        if (selectedPaymentMethod.name === 'Cash' && (!cashAmount || Number(cashAmount) < modalTotals.total)) {
+        if (selectedPaymentMethod?.name === 'Cash' && (!cashAmount || Number(cashAmount) < modalTotals.total)) {
             showNotification('Invalid cash amount', 'error');
             return;
         }
 
-        if (selectedPaymentMethod.name === 'Hotel' && (!hotelInfo.guestName || !hotelInfo.roomNumber)) {
+        if (selectedPaymentMethod?.name === 'Hotel' && (!hotelInfo.guestName || !hotelInfo.roomNumber)) {
             showNotification('Enter guest name and room number', 'error');
             return;
-        }
-
-        for (const cartItem of orderItems) {
-            let currentStock = null;
-            for (const category of categories) {
-                const found = category.items?.find(i => i.id === cartItem.id);
-                if (found) {
-                    currentStock = found.stock_quantity;
-                    break;
-                }
-            }
-            
-            if (currentStock !== null && currentStock !== undefined && cartItem.quantity > currentStock) {
-                showNotification(`Insufficient stock for ${cartItem.name}`, 'error');
-                setShowPaymentModal(false);
-                return;
-            }
         }
 
         setIsLoading(true);
@@ -784,9 +1079,13 @@ export default function POS({
         let finalCustomerName = customerInfo.name;
         let roomNumber = null;
         
-        if (selectedPaymentMethod.name === 'Hotel') {
+        if (selectedPaymentMethod?.name === 'Hotel') {
             finalCustomerName = `[HOTEL] ${hotelInfo.guestName}`;
             roomNumber = hotelInfo.roomNumber;
+        } else if (modalIsPersonal) {
+            finalCustomerName = `[PERSONAL] ${personalInfo.name}`;
+        } else if (selectedPaymentMethod?.name === 'Cash' && cashName.trim()) {
+            finalCustomerName = cashName.trim();
         } else if (orderType === 'delivery' && customerInfo.name) {
             finalCustomerName = customerInfo.name;
         }
@@ -797,36 +1096,48 @@ export default function POS({
             modalCardsPresented, 
             discount.type, 
             discount.value, 
-            modalIsEmployee, 
+            modalIsEmployee,
+            modalIsPersonal,
             orderItems, 
             selectedPaymentMethod
         );
 
-        const orderData = {
-            items: orderItems.map(item => ({
-                id: item.id,
-                name: item.name,
-                price: Number(item.price),
-                quantity: item.quantity,
-                notes: item.notes || null
-            })),
+            const orderData = {
+                items: orderItems.map(item => ({
+                    id:          item.id,
+                    name:        item.name,
+                    price:       Number(item.price),
+                    quantity:    item.quantity,
+                    portion:     item.portion     || null,
+                    notes:       item.notes       || null,
+                    source:      item.source      || 'resto',
+                    size_name:   item.size_name   || null,
+                    temperature: item.temperature || null,
+                })),
             order_type: orderType,
             customer_name: finalCustomerName || null,
             room_number: roomNumber,
             customer_phone: customerInfo.phone || null,
             customer_address: customerInfo.address || null,
-            notes: customerInfo.notes || null,
+            notes: modalIsPersonal
+                ? `[FREE ORDER - Personal] ${personalInfo.reason || ''}`.trim()
+                : (customerInfo.notes || null),
             people_count: modalPeopleCount,
             cards_presented: modalCardsPresented,
             discount_type: discount.type,
             discount_value: discount.value,
             is_employee: modalIsEmployee ? 1 : 0,
-            employee_discount_amount: finalTotals.employeeDiscount,
-            service_charge: finalTotals.serviceCharge,
-            payment_method_id: selectedPaymentMethod.id,
-            subtotal: finalTotals.subtotal,
-            total_amount: finalTotals.total
-        };
+            is_personal: modalIsPersonal ? 1 : 0,
+                employee_discount_amount: finalTotals.employeeDiscount,
+                service_charge: finalTotals.serviceCharge,
+                payment_method_id: modalIsPersonal ? 5 : selectedPaymentMethod.id,
+                subtotal: finalTotals.subtotal,
+                total_amount: finalTotals.total,  // 0 for personal orders
+                cash_received: selectedPaymentMethod?.name === 'Cash' ? Number(cashAmount) : null,
+                change_due: selectedPaymentMethod?.name === 'Cash'
+                    ? Math.max(0, Number(cashAmount) - finalTotals.total)
+                    : null,
+            };
 
         // FORCE ROOM NUMBER TO BE INCLUDED
         console.log('SENDING ROOM NUMBER:', roomNumber);
@@ -844,9 +1155,10 @@ export default function POS({
                     itemsCount: orderItems.length,
                     customerName: finalCustomerName || 'Walk-in',
                     orderType: orderType,
-                    paymentMethod: selectedPaymentMethod.name,
+                    paymentMethod: modalIsPersonal ? 'Personal (Free)' : selectedPaymentMethod.name,
                     hasEmployeeDiscount: modalIsEmployee,
-                    hasServiceCharge: selectedPaymentMethod.name === 'Hotel',
+                    hasServiceCharge: selectedPaymentMethod?.name === 'Hotel',
+                    isPersonal: modalIsPersonal,
                     roomNumber: roomNumber
                 };
                 
@@ -854,15 +1166,19 @@ export default function POS({
                 setOrderItems([]);
                 setCustomerInfo({ name: '', phone: '', address: '', notes: '' });
                 setHotelInfo({ guestName: '', roomNumber: '' });
+                setPersonalInfo({ name: '', reason: '' });
+                setEmployeeInfo({ name: '', id: '' });
                 setPeopleCount(1);
                 setCardsPresented(0);
                 setModalIsEmployee(false);
+                setModalIsPersonal(false);
                 setDiscount({ type: 'none', value: 0 });
                 setItemNotes({});
                 setIsLoading(false);
                 
-                setLastMenuUpdate(Date.now());
-                setLastOrderUpdate(Date.now());
+                // Force the next poll cycle to fetch fresh menu stock immediately.
+                lastMenuUpdateRef.current = 0;
+                lastOrderUpdateRef.current = Date.now();
             },
             onError: (errors) => {
                 console.error('Order error:', errors);
@@ -879,7 +1195,7 @@ export default function POS({
         
         setProcessingOrder(orderId);
         
-        fetch(`/admin/orders/${orderId}/complete`, {
+        fetch(`/cashier/orders/${orderId}/complete`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -892,9 +1208,16 @@ export default function POS({
             if (data.success) {
                 showNotification(data.message || `Order #${orderId} completed`, 'success');
                 setPendingOrders(prev => prev.filter(order => order.id !== orderId));
-                // Remove from notifications if it was there
                 setReadyOrderNotifications(prev => prev.filter(n => n.id !== orderId));
-                setLastOrderUpdate(Date.now());
+                lastOrderUpdateRef.current = Date.now();
+                // Trigger receipt print if data is available
+                if (data.receipt) {
+                    console.log('Receipt data received:', data.receipt);
+                    pendingReceiptRef.current = data.receipt;
+                    setPendingReceipt(data.receipt);
+                } else {
+                    console.warn('No receipt data in response:', data);
+                }
             } else {
                 showNotification(data.error || 'Failed to complete order', 'error');
             }
@@ -907,7 +1230,99 @@ export default function POS({
         });
     };
 
+    const cancelOrder = (orderId) => {
+        if (!window.confirm('Cancel this order and restock ingredients?')) return;
+
+        setProcessingOrder(orderId);
+
+        fetch(`/cashier/orders/${orderId}/cancel`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                'Accept': 'application/json',
+            },
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                showNotification(data.message || `Order #${orderId} cancelled`, 'success');
+                setPendingOrders(prev => prev.filter(order => order.id !== orderId));
+                setReadyOrderNotifications(prev => prev.filter(n => n.id !== orderId));
+                lastOrderUpdateRef.current = Date.now();
+                if (data.receipt) {
+                    pendingReceiptRef.current = data.receipt;
+                    setPendingReceipt(data.receipt);
+                }
+            } else {
+                showNotification(data.error || 'Failed to cancel order', 'error');
+            }
+            setProcessingOrder(null);
+        })
+        .catch(error => {
+            console.error('Cancel order error:', error);
+            showNotification('Failed to cancel order', 'error');
+            setProcessingOrder(null);
+        });
+    };
+
     // ============ MANUAL REFRESH ============
+    // ============ CASH DRAWER / SHIFT ============
+    const handleOpenShift = async (float) => {
+        setCashLoading(true);
+        try {
+            const res = await fetch('/cashier/cash-session/open', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken || getCsrf(),
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify({ opening_float: Number(float) }),
+            });
+            const data = await res.json();
+            if (data.success) {
+                setCashSession(data.session);
+                setCashDrawerMode(null);
+            }
+        } catch { /* fail silently */ }
+        finally { setCashLoading(false); }
+    };
+
+    const handleCloseShift = async (actual) => {
+        setCashLoading(true);
+        try {
+            const res = await fetch('/cashier/cash-session/close', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken || getCsrf(),
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify({ actual_cash: Number(actual) }),
+            });
+            const data = await res.json();
+            if (data.success) {
+                setCashSession(data.session);
+                if (data.can_logout) {
+                    // session closed cleanly — logout will be triggered from modal
+                }
+            }
+            return data; // return to modal for display
+        } catch { return { success: false, message: 'Network error.' }; }
+        finally { setCashLoading(false); }
+    };
+
+    // Intercept back/exit button — show close-shift modal instead of navigating
+    const handleExitPOS = () => {
+        const role = auth?.user?.role;
+        if (['cashier', 'resto'].includes(role) && cashSession) {
+            setCashDrawerMode('close');
+        } else {
+            router.visit('/admin/dashboard');
+        }
+    };
+
     const refreshAllData = async () => {
         setIsLoading(true);
         try {
@@ -924,6 +1339,9 @@ export default function POS({
             const orderData = await orderRes.json();
             
             if (menuData.success) setCategories(menuData.categories);
+            if (menuData.success) {
+                lastMenuUpdateRef.current = normalizeMenuTimestamp(menuData.menu_last_updated) || getCurrentUnixSeconds();
+            }
             if (orderData.success) {
                 // Format order numbers
                 const formattedOrders = orderData.pending_orders.map(order => ({
@@ -934,8 +1352,7 @@ export default function POS({
             }
             
             setLastUpdate(new Date());
-            setLastMenuUpdate(Date.now());
-            setLastOrderUpdate(Date.now());
+            lastOrderUpdateRef.current = Date.now();
             showNotification('Data refreshed', 'success');
         } catch (error) {
             showNotification('Refresh failed', 'error');
@@ -959,7 +1376,7 @@ export default function POS({
             </div>
             
             <span className="text-xs text-gray-400">
-                {lastUpdate.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila' })}
+                {formatPHTime(lastUpdate)}
             </span>
         </div>
     );
@@ -1054,14 +1471,16 @@ export default function POS({
         if (!successOrder) return null;
         return (
             <div className="fixed top-4 right-4 z-50 animate-slide-in max-w-sm">
-                <div className="bg-gradient-to-r from-emerald-500 to-green-500 text-white rounded-xl shadow-xl p-4">
+                <div className={`bg-gradient-to-r ${successOrder.isPersonal ? 'from-pink-500 to-rose-500' : 'from-emerald-500 to-green-500'} text-white rounded-xl shadow-xl p-4`}>
                     <div className="flex items-start gap-3">
                         <div className="p-2 bg-white/20 rounded-lg flex-shrink-0">
-                            <CheckCircle className="w-6 h-6" />
+                            {successOrder.isPersonal ? <Heart className="w-6 h-6" /> : <CheckCircle className="w-6 h-6" />}
                         </div>
                         <div className="flex-1 min-w-0">
                             <div className="flex justify-between items-start mb-2">
-                                <h3 className="font-bold text-lg truncate">Order Placed!</h3>
+                                <h3 className="font-bold text-lg truncate">
+                                    {successOrder.isPersonal ? '🎁 Free Order!' : 'Order Placed!'}
+                                </h3>
                                 <button onClick={() => setSuccessOrder(null)} className="text-white/80 hover:text-white ml-2 flex-shrink-0">
                                     <X className="w-4 h-4" />
                                 </button>
@@ -1095,7 +1514,7 @@ export default function POS({
                                 )}
                                 <div className="flex justify-between text-base font-bold pt-2 border-t border-white/20">
                                     <span>Total:</span>
-                                    <span>₱{formatPrice(successOrder.total)}</span>
+                                    <span>{successOrder.isPersonal ? 'FREE ₱0.00' : `₱${formatPrice(successOrder.total)}`}</span>
                                 </div>
                             </div>
                         </div>
@@ -1110,10 +1529,10 @@ export default function POS({
         if (order.status === 'completed') {
             return { text: 'Completed', color: 'bg-green-100 text-green-800', icon: CheckCircle };
         }
-        if (order.status === 'ready') {
+        if (order.status === 'ready' || order.kitchen_status === 'ready') {
             return { text: 'Ready', color: 'bg-emerald-100 text-emerald-800', icon: Check };
         }
-        if (order.status === 'preparing') {
+        if (order.status === 'preparing' || order.kitchen_status === 'preparing') {
             return { text: 'Preparing', color: 'bg-blue-100 text-blue-800', icon: Flame };
         }
         if (order.has_kitchen_items === true) {
@@ -1125,7 +1544,7 @@ export default function POS({
     // Check if order can be completed
     const canCompleteOrder = (order) => {
         if (order.has_kitchen_items === false) return true;
-        return order.status === 'ready';
+        return order.status === 'ready' || order.kitchen_status === 'ready' || order.all_items_ready === true;
     };
 
     // Get button text for order
@@ -1134,10 +1553,15 @@ export default function POS({
             return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
         }
         
-        switch(order.status) {
+        const kitchenStatus = order.kitchen_status || order.status;
+
+        switch(kitchenStatus) {
             case 'pending':
                 return { text: 'In Kitchen', color: 'bg-amber-500 cursor-not-allowed', icon: ChefHat, disabled: true };
             case 'preparing':
+                if (order.all_items_ready) {
+                    return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
+                }
                 return { text: 'Preparing', color: 'bg-blue-500 cursor-not-allowed', icon: Flame, disabled: true };
             case 'ready':
                 return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
@@ -1188,7 +1612,7 @@ export default function POS({
                 <div className="bg-white border-b border-gray-200 px-6 py-3 flex-shrink-0">
                     <div className="flex items-center justify-between">
                         <div className="flex items-center gap-4">
-                            <button onClick={() => router.visit('/admin/dashboard')} className="p-2 hover:bg-gray-100 rounded-lg">
+                            <button onClick={handleExitPOS} className="p-2 hover:bg-gray-100 rounded-lg">
                                 <ArrowLeft className="w-5 h-5 text-gray-600" />
                             </button>
                             <div>
@@ -1276,11 +1700,6 @@ export default function POS({
                                             {item.notes && (
                                                 <p className="text-xs text-amber-600 mt-1 italic bg-amber-50 p-1 rounded">
                                                     📝 {item.notes}
-                                                </p>
-                                            )}
-                                            {item.stock !== null && (
-                                                <p className="text-xs text-gray-400 mt-1">
-                                                    Stock available: {item.stock}
                                                 </p>
                                             )}
                                         </div>
@@ -1379,56 +1798,53 @@ export default function POS({
                     <div className={`${showPendingOrders ? 'w-[45%]' : 'w-[70%]'} flex flex-col bg-gray-50 transition-all duration-300`}>
                         {/* Search */}
                         <div className="bg-white border-b border-gray-200 p-4">
-                            <div className="relative">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                                <input
-                                    type="text"
-                                    value={searchQuery}
-                                    onChange={(e) => setSearchQuery(e.target.value)}
-                                    placeholder="Search products..."
-                                    className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Categories */}
-                        <div className="bg-white px-4 py-3 border-b border-gray-200 overflow-x-auto">
                             <div className="flex gap-2">
-                                <button
-                                    onClick={() => setActiveCategory('all')}
-                                    className={`px-4 py-2 rounded-lg font-medium whitespace-nowrap ${
-                                        activeCategory === 'all'
-                                            ? 'bg-blue-600 text-white'
-                                            : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                                    }`}>
-                                    All Items
-                                </button>
-                                {categories.map(category => {
-                                    const Icon = categoryIcons[category.name] || ChefHat;
-                                    const itemCount = category.items?.length || 0;
-                                    return (
-                                        <button
-                                            key={category.id}
-                                            onClick={() => setActiveCategory(category.id.toString())}
-                                            className={`px-4 py-2 rounded-lg font-medium whitespace-nowrap flex items-center gap-2 ${
-                                                activeCategory === category.id.toString()
-                                                    ? 'bg-blue-600 text-white'
-                                                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                                            }`}>
-                                            <Icon className="w-4 h-4" />
-                                            <span>{category.name}</span>
-                                            {itemCount > 0 && (
-                                                <span className={`text-xs px-1.5 py-0.5 rounded-full ${
-                                                    activeCategory === category.id.toString()
-                                                        ? 'bg-blue-500 text-white'
-                                                        : 'bg-gray-300 text-gray-700'
-                                                }`}>
-                                                    {itemCount}
-                                                </span>
-                                            )}
-                                        </button>
-                                    );
-                                })}
+                                <div className="relative flex-1">
+                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                    <input
+                                        type="text"
+                                        value={searchQuery}
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        placeholder="Search products..."
+                                        className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                    />
+                                </div>
+
+                                <select
+                                    value={activeCategory}
+                                    onChange={(e) => setActiveCategory(e.target.value)}
+                                    className="min-w-[240px] px-3 py-2 border border-gray-300 rounded-lg bg-white text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                >
+                                    <option value="all">{`All Items (${allItemsCount})`}</option>
+                                    {(() => {
+                                        // Merge categories with same name — show a combined label (Kitchen / Resto / Both)
+                                        const restoMap = Object.fromEntries((categories || []).map(c => [c.name.toLowerCase(), c]));
+                                        const kitchenMap = Object.fromEntries((kitchenCategories || []).map(c => [c.name.toLowerCase(), c]));
+                                        const allNames = [...new Set([
+                                            ...(categories || []).map(c => c.name.toLowerCase()),
+                                            ...(kitchenCategories || []).map(c => c.name.toLowerCase()),
+                                        ])];
+                                        return allNames.map(nameLower => {
+                                            const restoCat = restoMap[nameLower];
+                                            const kitchenCat = kitchenMap[nameLower];
+                                            const displayName = (restoCat || kitchenCat).name;
+                                            const hasBoth = restoCat && kitchenCat;
+                                            const sourceLabel = hasBoth ? ' · Kitchen & Resto' : kitchenCat ? ' · Kitchen' : ' · Resto';
+                                            // Use a composite value "r:{id}" / "k:{id}" / "b:{rid},{kid}" to filter correctly
+                                            const value = hasBoth
+                                                ? `b:${restoCat.id},${kitchenCat.id}`
+                                                : restoCat
+                                                    ? `r:${restoCat.id}`
+                                                    : `k:${kitchenCat.id}`;
+                                            const itemCount = (restoCat?.items?.length || 0) + (kitchenCat?.items?.length || 0);
+                                            return (
+                                                <option key={value} value={value}>
+                                                    {`${displayName} (${itemCount})${sourceLabel}`}
+                                                </option>
+                                            );
+                                        });
+                                    })()}
+                                </select>
                             </div>
                         </div>
 
@@ -1443,17 +1859,25 @@ export default function POS({
                                 <div className="grid grid-cols-3 gap-4">
                                     {filteredItems.map(item => {
                                         const isUnavailable = item.is_available === false;
-                                        const lowStock = item.stock_quantity !== null && item.stock_quantity <= 5 && item.stock_quantity > 0;
-                                        const outOfStock = item.stock_quantity !== null && item.stock_quantity <= 0;
+                                        const noRecipe = !item.has_recipe && !item.ingredients?.length;
+                                        const available = getEffectiveAvailable(item);
+                                        const stockUnit = getStockUnitLabel(item);
+                                        const outOfStock = isOutOfStock(item);
+                                        const lowStock = !outOfStock && (
+                                            item.inventory_status === 'low' ||
+                                            (available !== null && available <= 5 && available > 0)
+                                        );
                                         const imageUrl = getImageUrl(item.image);
+                                        const isBlocked = isUnavailable || outOfStock || noRecipe;
                                         
                                         return (
                                             <button
                                                 key={item.id}
-                                                onClick={() => !isUnavailable && !outOfStock && addToOrder(item)}
-                                                disabled={isUnavailable || outOfStock}
-                                                className={`bg-white rounded-lg border border-gray-200 overflow-hidden hover:shadow-lg transition-all ${
-                                                    isUnavailable || outOfStock ? 'opacity-50 cursor-not-allowed' : 'hover:border-blue-500'
+                                                onClick={() => !isBlocked && handleMenuItemClick(item)}
+                                                disabled={isBlocked}
+                                                title={noRecipe ? 'No recipe set — go to Food Menu → Inventory to add ingredients' : undefined}
+                                                className={`bg-white rounded-lg border border-gray-200 overflow-hidden transition-all ${
+                                                    isBlocked ? 'opacity-50 cursor-not-allowed' : 'hover:shadow-lg hover:border-blue-500'
                                                 }`}>
                                                 <div className="aspect-square bg-gray-100 relative">
                                                     {imageUrl ? (
@@ -1471,23 +1895,46 @@ export default function POS({
                                                             <Utensils className="w-8 h-8 text-gray-400" />
                                                         </div>
                                                     )}
-                                                    {outOfStock && (
+                                                    {noRecipe && (
+                                                        <span className="absolute top-1 right-1 px-1.5 py-0.5 bg-gray-500 text-white text-xs rounded">
+                                                            No Recipe
+                                                        </span>
+                                                    )}
+                                                    {outOfStock && !noRecipe && (
                                                         <span className="absolute top-1 right-1 px-1.5 py-0.5 bg-red-500 text-white text-xs rounded">
                                                             Out of Stock
                                                         </span>
                                                     )}
-                                                    {lowStock && !outOfStock && (
+                                                    {lowStock && !outOfStock && !noRecipe && (
                                                         <span className="absolute top-1 right-1 px-1.5 py-0.5 bg-amber-500 text-white text-xs rounded">
                                                             Low Stock
                                                         </span>
                                                     )}
+                                            {/* Source badge - Resto or Kitchen */}
+                                            {(() => {
+                                                const isKitchenBadge = item.source === 'kitchen' || item.is_kitchen_category;
+                                                return (
+                                                    <span className={`absolute top-1 left-1 px-1.5 py-0.5 text-xs rounded font-medium ${
+                                                        isKitchenBadge
+                                                            ? 'bg-orange-500 text-white' 
+                                                            : 'bg-blue-500 text-white'
+                                                    }`}>
+                                                        {isKitchenBadge ? '🍳 Kitchen' : '🍽️ Resto'}
+                                                    </span>
+                                                );
+                                            })()}
                                                 </div>
                                                 <div className="p-2">
                                                     <h3 className="font-medium text-gray-900 text-sm truncate">{item.name}</h3>
                                                     <div className="flex justify-between items-center mt-1">
                                                         <p className="text-lg font-bold text-blue-600">₱{formatPrice(item.price)}</p>
-                                                        {item.stock_quantity !== null && (
-                                                            <p className="text-xs text-gray-500">Stock: {item.stock_quantity}</p>
+                                                        {available !== null && !noRecipe && (
+                                                            <p className="text-xs text-gray-500">
+                                                                {stockUnit === 'serving' ? 'Servings' : 'Stock'}: {available}
+                                                            </p>
+                                                        )}
+                                                        {noRecipe && (
+                                                            <p className="text-xs text-gray-400">Set recipe first</p>
                                                         )}
                                                     </div>
                                                 </div>
@@ -1568,29 +2015,39 @@ export default function POS({
                                                     </p>
                                                     
                                                     <div className="flex items-center justify-between text-xs text-gray-500 mb-2">
-                                                        <span>{formatPhilippineTime(order.created_at)}</span>
+                                                        <span>{formatPHTime(order.created_at)}</span>
                                                     </div>
                                                     
-                                                    {canCompleteOrder(order) ? (
-                                                        <button
-                                                            onClick={() => completeOrder(order.id)}
-                                                            disabled={processingOrder === order.id}
-                                                            className={`w-full py-1.5 ${button.color} text-white rounded text-sm disabled:opacity-50 flex items-center justify-center gap-1`}>
-                                                            {processingOrder === order.id ? (
-                                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                                            ) : (
+                                                    <div className="grid grid-cols-2 gap-2">
+                                                        {canCompleteOrder(order) ? (
+                                                            <button
+                                                                onClick={() => completeOrder(order.id)}
+                                                                disabled={processingOrder === order.id}
+                                                                className={`${button.color} text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1`}>
+                                                                {processingOrder === order.id ? (
+                                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                                ) : (
+                                                                    <ButtonIcon className="w-3 h-3" />
+                                                                )}
+                                                                {processingOrder === order.id ? 'Processing...' : button.text}
+                                                            </button>
+                                                        ) : (
+                                                            <button
+                                                                disabled
+                                                                className="bg-gray-400 text-white rounded text-sm py-1.5 cursor-not-allowed flex items-center justify-center gap-1">
                                                                 <ButtonIcon className="w-3 h-3" />
-                                                            )}
-                                                            {processingOrder === order.id ? 'Processing...' : button.text}
-                                                        </button>
-                                                    ) : (
+                                                                {button.text}
+                                                            </button>
+                                                        )}
+
                                                         <button
-                                                            disabled
-                                                            className="w-full py-1.5 bg-gray-400 text-white rounded text-sm cursor-not-allowed flex items-center justify-center gap-1">
-                                                            <ButtonIcon className="w-3 h-3" />
-                                                            {button.text}
+                                                            onClick={() => cancelOrder(order.id)}
+                                                            disabled={processingOrder === order.id}
+                                                            className="bg-red-500 hover:bg-red-600 text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1">
+                                                            <Ban className="w-3 h-3" />
+                                                            Cancel
                                                         </button>
-                                                    )}
+                                                    </div>
                                                 </div>
                                             );
                                         })}
@@ -1605,144 +2062,192 @@ export default function POS({
             {/* Payment Modal */}
             {showPaymentModal && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto">
-                        <div className="p-6 border-b border-gray-200 sticky top-0 bg-white z-10">
-                            <div className="flex items-center justify-between">
-                                <h2 className="text-xl font-bold text-gray-900">Payment</h2>
-                                <button onClick={() => setShowPaymentModal(false)} className="p-1 hover:bg-gray-100 rounded-lg">
-                                    <X className="w-5 h-5" />
-                                </button>
-                            </div>
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col">
+
+                        {/* Header */}
+                        <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between flex-shrink-0">
+                            <h2 className="text-base font-bold text-gray-900">Payment</h2>
+                            <button onClick={() => setShowPaymentModal(false)} className="p-1 hover:bg-gray-100 rounded-lg">
+                                <X className="w-4 h-4" />
+                            </button>
                         </div>
-                        
-                        <div className="p-6">
-                            {/* People & Cards */}
-                            <div className="mb-6 p-4 bg-gray-50 rounded-lg">
-                                <h3 className="font-semibold text-gray-700 mb-3 flex items-center gap-2">
-                                    <Users className="w-4 h-4" />
-                                    <span>People & Cards</span>
-                                </h3>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="text-xs text-gray-500">People</label>
-                                        <div className="flex items-center gap-2 mt-1">
-                                            <button
-                                                onClick={() => setModalPeopleCount(p => Math.max(1, p - 1))}
-                                                className="w-8 h-8 bg-gray-200 rounded-lg hover:bg-gray-300">
-                                                <Minus className="w-4 h-4 mx-auto" />
-                                            </button>
-                                            <span className="flex-1 text-center font-bold text-lg">{modalPeopleCount}</span>
-                                            <button
-                                                onClick={() => setModalPeopleCount(p => p + 1)}
-                                                className="w-8 h-8 bg-gray-200 rounded-lg hover:bg-gray-300">
-                                                <Plus className="w-4 h-4 mx-auto" />
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label className="text-xs text-gray-500">Cards (20% off each)</label>
-                                        <div className="flex items-center gap-2 mt-1">
-                                            <button
-                                                onClick={() => setModalCardsPresented(c => Math.max(0, c - 1))}
-                                                className="w-8 h-8 bg-gray-200 rounded-lg hover:bg-gray-300">
-                                                <Minus className="w-4 h-4 mx-auto" />
-                                            </button>
-                                            <span className="flex-1 text-center font-bold text-lg">{modalCardsPresented}</span>
-                                            <button
-                                                onClick={() => setModalCardsPresented(c => Math.min(modalPeopleCount, c + 1))}
-                                                className="w-8 h-8 bg-gray-200 rounded-lg hover:bg-gray-300">
-                                                <Plus className="w-4 h-4 mx-auto" />
-                                            </button>
-                                        </div>
-                                    </div>
+
+                        {/* Scrollable body */}
+                        <div className="overflow-y-auto flex-1 px-4 py-3 space-y-3">
+
+                            {/* People & Cards — compact inline row */}
+                            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
+                                <Users className="w-4 h-4 text-gray-400 flex-shrink-0" />
+                                <div className="flex items-center gap-2 flex-1">
+                                    <span className="text-xs text-gray-500 w-12">People</span>
+                                    <button onClick={() => setModalPeopleCount(p => Math.max(1, p - 1))} className="w-6 h-6 bg-gray-200 rounded hover:bg-gray-300 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
+                                    <span className="w-6 text-center text-sm font-bold">{modalPeopleCount}</span>
+                                    <button onClick={() => setModalPeopleCount(p => p + 1)} className="w-6 h-6 bg-gray-200 rounded hover:bg-gray-300 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
+                                </div>
+                                <div className="flex items-center gap-2 flex-1">
+                                    <span className="text-xs text-gray-500 w-14">Cards <span className="text-gray-400">(20%)</span></span>
+                                    <button onClick={() => setModalCardsPresented(c => Math.max(0, c - 1))} className="w-6 h-6 bg-gray-200 rounded hover:bg-gray-300 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
+                                    <span className="w-6 text-center text-sm font-bold">{modalCardsPresented}</span>
+                                    <button onClick={() => setModalCardsPresented(c => Math.min(modalPeopleCount, c + 1))} className="w-6 h-6 bg-gray-200 rounded hover:bg-gray-300 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
                                 </div>
                             </div>
 
-                            {/* Employee Toggle */}
-                            <div className="mb-6">
-                                <div className="flex items-center justify-between p-4 bg-purple-50 rounded-lg border-2 border-purple-200">
-                                    <div className="flex items-center gap-3">
-                                        <div className="p-2 bg-purple-100 rounded-full">
-                                            <Briefcase className="w-5 h-5 text-purple-600" />
+                            {/* Employee + Personal toggles side by side */}
+                            <div className="grid grid-cols-2 gap-2">
+                                {/* Employee */}
+                                <div className={`p-3 rounded-lg border-2 cursor-pointer transition-all ${modalIsEmployee ? 'bg-purple-50 border-purple-400' : 'bg-gray-50 border-gray-200 hover:border-gray-300'}`}
+                                    onClick={() => { setModalIsEmployee(!modalIsEmployee); if (!modalIsEmployee) setModalIsPersonal(false); }}>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <Briefcase className={`w-4 h-4 ${modalIsEmployee ? 'text-purple-600' : 'text-gray-400'}`} />
+                                            <span className={`text-xs font-semibold ${modalIsEmployee ? 'text-purple-800' : 'text-gray-600'}`}>Employee</span>
                                         </div>
-                                        <div>
-                                            <h3 className="font-semibold text-gray-900">Employee Order</h3>
-                                            <p className="text-xs text-gray-600">Check if customer is an employee</p>
+                                        <div className={`w-8 h-4 rounded-full relative transition-colors ${modalIsEmployee ? 'bg-purple-500' : 'bg-gray-300'}`}>
+                                            <div className={`w-3 h-3 bg-white rounded-full absolute top-0.5 transition-all ${modalIsEmployee ? 'left-4' : 'left-0.5'}`} />
                                         </div>
                                     </div>
-                                    <label className="relative inline-flex items-center cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            className="sr-only peer"
-                                            checked={modalIsEmployee}
-                                            onChange={() => setModalIsEmployee(!modalIsEmployee)}
-                                        />
-                                        <div className={`w-14 h-7 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-0.5 after:left-[4px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all ${
-                                            modalIsEmployee ? 'bg-purple-600' : 'bg-gray-300'
-                                        }`}></div>
-                                        <span className="ml-3 text-sm font-medium text-gray-900">
-                                            {modalIsEmployee ? 'Yes' : 'No'}
-                                        </span>
-                                    </label>
+                                    <p className="text-xs text-gray-400">Discount by category</p>
                                 </div>
-                                
-                                {modalIsEmployee && (
-                                    <div className="mt-3 p-3 bg-purple-50 rounded-lg border border-purple-200">
-                                        <p className="text-xs font-medium text-purple-800 mb-2">💼 Employee discounts applied:</p>
-                                        <ul className="text-xs text-purple-700 space-y-1">
-                                            <li className="flex justify-between">
-                                                <span>• Coffee / Milk / Frappe:</span>
-                                                <span className="font-bold">20% off</span>
-                                            </li>
-                                            <li className="flex justify-between">
-                                                <span>• All Food items:</span>
-                                                <span className="font-bold">5% off</span>
-                                            </li>
-                                            <li className="flex justify-between">
-                                                <span>• Soda:</span>
-                                                <span className="font-bold">10% off</span>
-                                            </li>
-                                            <li className="flex justify-between text-purple-500">
-                                                <span>• Add-ons:</span>
-                                                <span className="font-bold">No discount</span>
-                                            </li>
-                                        </ul>
+
+                                {/* Personal */}
+                                <div className={`p-3 rounded-lg border-2 cursor-pointer transition-all ${modalIsPersonal ? 'bg-pink-50 border-pink-400' : 'bg-gray-50 border-gray-200 hover:border-gray-300'}`}
+                                    onClick={() => {
+                                        const next = !modalIsPersonal;
+                                        setModalIsPersonal(next);
+                                        if (next) { setModalIsEmployee(false); setSelectedPaymentMethod({ id: 5, name: 'Personal', icon: Heart, color: 'bg-pink-500', textColor: 'text-pink-600', bgColor: 'bg-pink-50' }); }
+                                        else setSelectedPaymentMethod(null);
+                                    }}>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <Heart className={`w-4 h-4 ${modalIsPersonal ? 'text-pink-600' : 'text-gray-400'}`} />
+                                            <span className={`text-xs font-semibold ${modalIsPersonal ? 'text-pink-800' : 'text-gray-600'}`}>Personal</span>
+                                        </div>
+                                        <div className={`w-8 h-4 rounded-full relative transition-colors ${modalIsPersonal ? 'bg-pink-500' : 'bg-gray-300'}`}>
+                                            <div className={`w-3 h-3 bg-white rounded-full absolute top-0.5 transition-all ${modalIsPersonal ? 'left-4' : 'left-0.5'}`} />
+                                        </div>
                                     </div>
-                                )}
+                                    <p className="text-xs text-gray-400">Owner / family — free</p>
+                                </div>
                             </div>
 
-                            {/* Payment Methods */}
-                            <h3 className="font-semibold text-gray-700 mb-3">Payment Method</h3>
-                            <div className="grid grid-cols-2 gap-3 mb-6">
-                                {PAYMENT_METHODS.map(method => {
-                                    const Icon = method.icon;
-                                    const isSelected = selectedPaymentMethod?.id === method.id;
-                                    return (
-                                        <button
-                                            key={method.id}
-                                            onClick={() => setSelectedPaymentMethod(method)}
-                                            className={`p-4 rounded-lg border-2 transition-all ${
-                                                isSelected
-                                                    ? `${method.bgColor} border-${method.color.split('-')[1]}-500`
-                                                    : 'border-gray-200 hover:border-gray-300'
-                                            }`}>
-                                            <Icon className={`w-8 h-8 mx-auto mb-2 ${isSelected ? method.textColor : 'text-gray-600'}`} />
-                                            <span className={`text-sm font-medium ${isSelected ? method.textColor : 'text-gray-600'}`}>
-                                                {method.name}
-                                            </span>
-                                            {method.name === 'Hotel' && isSelected && (
-                                                <span className="text-xs text-amber-600 block mt-1">+10% Service Charge</span>
-                                            )}
-                                        </button>
-                                    );
-                                })}
-                            </div>
+                            {/* Employee discount breakdown - compact */}
+                            {modalIsEmployee && (
+                                <div className="p-2 bg-purple-50 rounded-lg border border-purple-200 grid grid-cols-2 gap-x-4 gap-y-0.5">
+                                    <span className="text-xs text-purple-700">☕ Coffee/Milk/Frappe</span><span className="text-xs font-bold text-purple-800 text-right">20% off</span>
+                                    <span className="text-xs text-purple-700">🍽 Food</span><span className="text-xs font-bold text-purple-800 text-right">5% off</span>
+                                    <span className="text-xs text-purple-700">🥤 Soda</span><span className="text-xs font-bold text-purple-800 text-right">10% off</span>
+                                    <span className="text-xs text-purple-500">➕ Add-ons</span><span className="text-xs font-bold text-purple-500 text-right">None</span>
+                                </div>
+                            )}
 
-                            {/* Order Summary */}
-                            <div className="mb-6 p-4 bg-blue-50 rounded-lg">
-                                <h3 className="font-semibold text-gray-700 mb-3">Order Summary</h3>
+                            {/* Personal name input */}
+                            {modalIsPersonal && (
                                 <div className="space-y-2">
-                                    <div className="flex justify-between">
+                                    <div className="relative">
+                                        <UserCircle className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                        <input
+                                            type="text"
+                                            value={personalInfo.name}
+                                            onChange={(e) => setPersonalInfo({...personalInfo, name: e.target.value})}
+                                            placeholder="Name (required) — e.g. Owner, Family"
+                                            className="w-full pl-9 pr-4 py-2 text-sm border border-pink-300 rounded-lg focus:ring-2 focus:ring-pink-400"
+                                            autoFocus
+                                        />
+                                    </div>
+                                    <input
+                                        type="text"
+                                        value={personalInfo.reason}
+                                        onChange={(e) => setPersonalInfo({...personalInfo, reason: e.target.value})}
+                                        placeholder="Reason (optional)"
+                                        className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-pink-400"
+                                    />
+                                </div>
+                            )}
+
+                            {/* Payment Methods - hidden for Personal */}
+                            {!modalIsPersonal && (
+                                <div>
+                                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Payment Method</p>
+                                    <div className="grid grid-cols-4 gap-2">
+                                        {PAYMENT_METHODS.map(method => {
+                                            const Icon = method.icon;
+                                            const isSelected = selectedPaymentMethod?.id === method.id;
+                                            return (
+                                                <button
+                                                    key={method.id}
+                                                    onClick={() => setSelectedPaymentMethod(method)}
+                                                    className={`py-2 px-1 rounded-lg border-2 transition-all flex flex-col items-center gap-1 ${
+                                                        isSelected ? `${method.bgColor} ${method.color.replace('bg-', 'border-')}` : 'border-gray-200 hover:border-gray-300 bg-white'
+                                                    }`}>
+                                                    <Icon className={`w-5 h-5 ${isSelected ? method.textColor : 'text-gray-500'}`} />
+                                                    <span className={`text-xs font-medium leading-tight text-center ${isSelected ? method.textColor : 'text-gray-600'}`}>{method.name}</span>
+                                                    {method.name === 'Hotel' && isSelected && <span className="text-xs text-amber-600 leading-tight">+10%</span>}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Cash input */}
+                            {selectedPaymentMethod?.name === 'Cash' && (
+                                <div className="space-y-2">
+                                    <div className="relative">
+                                        <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                        <input
+                                            type="text"
+                                            value={cashName}
+                                            onChange={(e) => setCashName(e.target.value)}
+                                            placeholder="Customer name (optional)"
+                                            className="w-full pl-9 pr-3 py-2 text-sm border rounded-lg focus:ring-2 focus:ring-blue-400"
+                                            autoFocus
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Cash Received</label>
+                                        <input
+                                            type="number"
+                                            value={cashAmount}
+                                            onChange={(e) => setCashAmount(e.target.value)}
+                                            placeholder="Enter amount"
+                                            className="w-full mt-1 px-3 py-2 text-lg border rounded-lg focus:ring-2 focus:ring-blue-500"
+                                        />
+                                        {cashAmount && Number(cashAmount) >= modalTotals.total && (
+                                            <p className="mt-1 text-sm text-green-600 font-medium">
+                                                Change: ₱{formatPrice(Number(cashAmount) - modalTotals.total)}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Hotel fields — side by side */}
+                            {selectedPaymentMethod?.name === 'Hotel' && (
+                                <div className="space-y-2">
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div className="relative">
+                                            <Building className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                            <input type="text" value={hotelInfo.guestName}
+                                                onChange={(e) => setHotelInfo({...hotelInfo, guestName: e.target.value})}
+                                                placeholder="Guest name"
+                                                className="w-full pl-7 pr-2 py-2 text-sm border rounded-lg focus:ring-2 focus:ring-amber-400" autoFocus />
+                                        </div>
+                                        <div className="relative">
+                                            <Hash className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                            <input type="text" value={hotelInfo.roomNumber}
+                                                onChange={(e) => setHotelInfo({...hotelInfo, roomNumber: e.target.value})}
+                                                placeholder="Room no."
+                                                className="w-full pl-7 pr-2 py-2 text-sm border rounded-lg focus:ring-2 focus:ring-amber-400" />
+                                        </div>
+                                    </div>
+                                    <p className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded">🏨 10% service charge applies</p>
+                                </div>
+                            )}
+
+                            {/* Order Summary — compact */}
+                            <div className={`p-3 rounded-lg ${modalIsPersonal ? 'bg-pink-50' : 'bg-blue-50'}`}>
+                                <div className="space-y-1 text-sm">
+                                    <div className="flex justify-between text-gray-600">
                                         <span>Subtotal</span>
                                         <span>₱{formatPrice(modalTotals.subtotal)}</span>
                                     </div>
@@ -1760,101 +2265,50 @@ export default function POS({
                                     )}
                                     {modalTotals.additionalDiscount > 0 && (
                                         <div className="flex justify-between text-red-500">
-                                            <span>Additional Discount</span>
+                                            <span>Discount</span>
                                             <span>-₱{formatPrice(modalTotals.additionalDiscount)}</span>
                                         </div>
                                     )}
                                     {modalTotals.serviceCharge > 0 && (
                                         <div className="flex justify-between text-amber-600">
-                                            <span>Hotel Service Charge (10%)</span>
+                                            <span>Service Charge</span>
                                             <span>+₱{formatPrice(modalTotals.serviceCharge)}</span>
                                         </div>
                                     )}
-                                    <div className="border-t border-blue-200 pt-2 mt-2">
-                                        <div className="flex justify-between items-center">
-                                            <span className="font-bold">Total</span>
-                                            <span className="text-2xl font-bold text-blue-600">₱{formatPrice(modalTotals.total)}</span>
-                                        </div>
+                                    <div className="flex justify-between items-center pt-1 border-t border-gray-200 mt-1">
+                                        <span className="font-bold text-gray-900">Total</span>
+                                        {modalIsPersonal ? (
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-sm line-through text-gray-400">₱{formatPrice(modalTotals.subtotal)}</span>
+                                                <span className="text-xl font-bold text-pink-600">FREE</span>
+                                            </div>
+                                        ) : (
+                                            <span className="text-xl font-bold text-blue-600">₱{formatPrice(modalTotals.total)}</span>
+                                        )}
                                     </div>
                                 </div>
                             </div>
+                        </div>
 
-                            {/* Cash Input */}
-                            {selectedPaymentMethod?.name === 'Cash' && (
-                                <div className="mb-6">
-                                    <label className="block text-sm font-semibold text-gray-900 mb-2">Cash Received</label>
-                                    <input
-                                        type="number"
-                                        value={cashAmount}
-                                        onChange={(e) => setCashAmount(e.target.value)}
-                                        placeholder="Enter amount"
-                                        className="w-full px-4 py-3 text-lg border rounded-lg focus:ring-2 focus:ring-blue-500"
-                                        autoFocus
-                                    />
-                                    {cashAmount && Number(cashAmount) >= modalTotals.total && (
-                                        <div className="mt-2 text-green-600 font-medium">
-                                            Change: ₱{formatPrice(Number(cashAmount) - modalTotals.total)}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-
-                            {/* Hotel Information */}
-                            {selectedPaymentMethod?.name === 'Hotel' && (
-                                <div className="mb-6 space-y-4">
-                                    <div>
-                                        <label className="block text-sm font-semibold text-gray-900 mb-2">Guest Name</label>
-                                        <div className="relative">
-                                            <Building className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-                                            <input
-                                                type="text"
-                                                value={hotelInfo.guestName}
-                                                onChange={(e) => setHotelInfo({...hotelInfo, guestName: e.target.value})}
-                                                placeholder="Enter guest name"
-                                                className="w-full pl-10 pr-4 py-3 text-lg border rounded-lg focus:ring-2 focus:ring-amber-500"
-                                                autoFocus
-                                            />
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label className="block text-sm font-semibold text-gray-900 mb-2">Room Number</label>
-                                        <div className="relative">
-                                            <Hash className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-                                            <input
-                                                type="text"
-                                                value={hotelInfo.roomNumber}
-                                                onChange={(e) => setHotelInfo({...hotelInfo, roomNumber: e.target.value})}
-                                                placeholder="Enter room number"
-                                                className="w-full pl-10 pr-4 py-3 text-lg border rounded-lg focus:ring-2 focus:ring-amber-500"
-                                            />
-                                        </div>
-                                    </div>
-                                    <div className="bg-amber-50 p-3 rounded-lg text-sm text-amber-800">
-                                        <p className="font-medium">🏨 Hotel Order</p>
-                                        <p className="text-xs mt-1">10% service charge will be applied</p>
-                                        <p className="text-xs">Card discounts still apply</p>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Actions */}
-                            <div className="flex gap-3">
-                                <button
-                                    onClick={() => setShowPaymentModal(false)}
-                                    className="flex-1 py-3 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200">
-                                    Cancel
-                                </button>
-                                <button
-                                    onClick={handlePlaceOrder}
-                                    disabled={!selectedPaymentMethod || isLoading}
-                                    className={`flex-1 py-3 rounded-lg font-bold ${
-                                        !selectedPaymentMethod || isLoading
-                                            ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                                            : 'bg-blue-600 text-white hover:bg-blue-700'
-                                    }`}>
-                                    {isLoading ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : 'Confirm Order'}
-                                </button>
-                            </div>
+                        {/* Footer actions — fixed at bottom */}
+                        <div className="px-4 py-3 border-t border-gray-200 flex gap-2 flex-shrink-0">
+                            <button
+                                onClick={() => { setShowPaymentModal(false); setModalIsPersonal(false); setPersonalInfo({ name: '', reason: '' }); }}
+                                className="flex-1 py-2.5 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200 text-sm">
+                                Cancel
+                            </button>
+                            <button
+                                onClick={handlePlaceOrder}
+                                disabled={isLoading || (!modalIsPersonal && !selectedPaymentMethod) || (modalIsPersonal && !personalInfo.name)}
+                                className={`flex-1 py-2.5 rounded-lg font-bold text-sm ${
+                                    isLoading || (!modalIsPersonal && !selectedPaymentMethod) || (modalIsPersonal && !personalInfo.name)
+                                        ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                                        : modalIsPersonal
+                                        ? 'bg-pink-600 text-white hover:bg-pink-700'
+                                        : 'bg-blue-600 text-white hover:bg-blue-700'
+                                }`}>
+                                {isLoading ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : modalIsPersonal ? '🎁 Confirm Free Order' : 'Confirm Order'}
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -1930,6 +2384,140 @@ export default function POS({
                 </div>
             )}
 
+            {/* Dual Price Choice Modal */}
+            {/* ── Drink Variant Modal (size + temperature) ── */}
+            {showVariantModal && selectedVariantItem && (() => {
+                const item = selectedVariantItem;
+                // Define valid size+temp combos
+                const ALLOWED = {
+                    'Tall':   ['hot'],
+                    'Grande': ['hot', 'iced'],
+                    'Venti':  ['iced'],
+                };
+                const TEMP_COLORS = {
+                    hot:  { border: 'border-red-300',     bg: 'bg-red-50',     hover: 'hover:bg-red-100',     text: 'text-red-700',     label: '🔥 Hot' },
+                    iced: { border: 'border-blue-300',    bg: 'bg-blue-50',    hover: 'hover:bg-blue-100',    text: 'text-blue-700',    label: '🧊 Iced' },
+                };
+                const SIZE_COLORS = ['bg-indigo-50 border-indigo-200', 'bg-purple-50 border-purple-200', 'bg-violet-50 border-violet-200'];
+
+                return (
+                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+                        <div className="p-5 border-b border-gray-200 flex items-center justify-between">
+                            <div>
+                                <h2 className="text-lg font-bold text-gray-900">Choose Size & Temp</h2>
+                                <p className="text-sm text-gray-500 mt-0.5">{item.name}</p>
+                            </div>
+                            <button onClick={() => { setShowVariantModal(false); setSelectedVariantItem(null); }}
+                                    className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-400">
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+                        <div className="p-5 space-y-3">
+                            {(item.size_variants || []).map((sizeGroup, si) => {
+                                const sizeName    = sizeGroup.size_name;
+                                const allowed     = ALLOWED[sizeName] ?? ['hot', 'iced'];
+                                const validTemps  = sizeGroup.variants.filter(v => allowed.includes(v.temperature));
+                                if (validTemps.length === 0) return null;
+                                return (
+                                    <div key={sizeGroup.size_id} className={`rounded-xl border-2 p-3 ${SIZE_COLORS[si % SIZE_COLORS.length]}`}>
+                                        <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
+                                            {sizeGroup.display_name}
+                                        </p>
+                                        <div className={`grid gap-2 ${validTemps.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                                            {validTemps.map(variant => {
+                                                const tc = TEMP_COLORS[variant.temperature] ?? TEMP_COLORS.iced;
+                                                return (
+                                                    <button
+                                                        key={variant.id}
+                                                        onClick={() => {
+                                                            addToOrder(item, {
+                                                                price:       variant.price,
+                                                                size_name:   sizeName,
+                                                                temperature: variant.temperature,
+                                                            });
+                                                            setShowVariantModal(false);
+                                                            setSelectedVariantItem(null);
+                                                        }}
+                                                        className={`p-3 rounded-lg border-2 ${tc.border} ${tc.bg} ${tc.hover} transition-colors text-left`}
+                                                    >
+                                                        <p className={`text-sm font-bold ${tc.text}`}>{tc.label}</p>
+                                                        <p className="text-lg font-bold text-gray-900 mt-0.5">₱{formatPrice(variant.price)}</p>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                        <div className="px-5 pb-5">
+                            <button
+                                onClick={() => { setShowVariantModal(false); setSelectedVariantItem(null); }}
+                                className="w-full py-2.5 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200"
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                );
+            })()}
+
+            {showPriceChoiceModal && selectedDualPriceItem && (
+                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
+                        <div className="p-6 border-b border-gray-200">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-xl font-bold">Select Portion</h2>
+                                <button onClick={closePriceChoiceModal} className="p-1 hover:bg-gray-100 rounded-lg">
+                                    <X className="w-5 h-5" />
+                                </button>
+                            </div>
+                            <p className="text-sm text-gray-600 mt-2">{selectedDualPriceItem.name}</p>
+                        </div>
+                        <div className="p-6">
+                            <div className="grid grid-cols-2 gap-3">
+                                <button
+                                    onClick={() => {
+                                        addToOrder(selectedDualPriceItem, {
+                                            portion: 'solo',
+                                            price: selectedDualPriceItem.price_solo,
+                                        });
+                                        closePriceChoiceModal();
+                                    }}
+                                    className="p-4 rounded-lg border-2 border-blue-200 bg-blue-50 hover:bg-blue-100 transition-colors text-left"
+                                >
+                                    <p className="text-sm font-semibold text-blue-800">Solo</p>
+                                    <p className="text-xl font-bold text-blue-600 mt-1">₱{formatPrice(selectedDualPriceItem.price_solo)}</p>
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        addToOrder(selectedDualPriceItem, {
+                                            portion: 'whole',
+                                            price: selectedDualPriceItem.price_whole,
+                                        });
+                                        closePriceChoiceModal();
+                                    }}
+                                    className="p-4 rounded-lg border-2 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 transition-colors text-left"
+                                >
+                                    <p className="text-sm font-semibold text-emerald-800">Whole</p>
+                                    <p className="text-xl font-bold text-emerald-600 mt-1">₱{formatPrice(selectedDualPriceItem.price_whole)}</p>
+                                </button>
+                            </div>
+                        </div>
+                        <div className="p-6 border-t border-gray-200">
+                            <button
+                                onClick={closePriceChoiceModal}
+                                className="w-full py-2 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200"
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Notes Modal */}
             {showNotesModal && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
@@ -1969,6 +2557,27 @@ export default function POS({
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* Receipt Print Modal */}
+            {(pendingReceipt || pendingReceiptRef.current) && (
+                <ReceiptPrint
+                    receipt={pendingReceipt || pendingReceiptRef.current}
+                    onClose={() => { pendingReceiptRef.current = null; setPendingReceipt(null); }}
+                />
+            )}
+
+            {/* Cash Drawer Modal — open shift on load, close shift on exit */}
+            {cashDrawerMode && (
+                <CashDrawerModal
+                    mode={cashDrawerMode}
+                    session={cashSession}
+                    csrfToken={csrfToken || getCsrf()}
+                    onOpen={handleOpenShift}
+                    onClose={handleCloseShift}
+                    onCancel={() => setCashDrawerMode(null)}
+                    loading={cashLoading}
+                />
             )}
         </>
     );

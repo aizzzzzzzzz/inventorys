@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Head } from '@inertiajs/react';
-import { ChefHat, Volume2, VolumeX, Bell, Maximize, ChevronUp, ChevronDown } from 'lucide-react';
+import { Head, router } from '@inertiajs/react';
+import { ChefHat, Volume2, VolumeX, Bell, Maximize, ChevronUp, ChevronDown, LogOut } from 'lucide-react';
+import { nowPH, formatPHTime } from '@/utils/phTime';
 
 export default function KitchenDashboard({ stats: initialStats = {} }) {
     const [soundEnabled, setSoundEnabled] = useState(true);
@@ -12,6 +13,10 @@ export default function KitchenDashboard({ stats: initialStats = {} }) {
         thisWeek: initialStats.thisWeek || 0,
         thisMonth: initialStats.thisMonth || 0,
     });
+
+    const handleLogout = () => {
+        router.post('/logout');
+    };
 
     // Test alarm function
     const testAlarm = () => {
@@ -83,13 +88,24 @@ export default function KitchenDashboard({ stats: initialStats = {} }) {
             <div className={`${isFullScreen ? 'h-screen' : 'min-h-screen'} bg-gradient-to-br from-blue-900 to-blue-800 p-4 md:p-8`}>
                 <div className="max-w-7xl mx-auto h-full flex flex-col">
                     {/* Header */}
-                    <div className="mb-8 text-center">
+                    <div className="mb-8">
+                        <div className="mb-4 flex justify-end">
+                            <button
+                                onClick={handleLogout}
+                                className="inline-flex items-center gap-2 rounded-lg bg-rose-500 px-4 py-2 font-semibold text-white shadow-lg transition-all duration-300 hover:bg-rose-600"
+                            >
+                                <LogOut className="h-4 w-4" />
+                                <span>Logout</span>
+                            </button>
+                        </div>
+                        <div className="text-center">
                         <div className="flex items-center justify-center gap-3 mb-4">
                             <ChefHat className="w-10 h-10 text-yellow-300" />
                             <h1 className="text-4xl md:text-5xl font-bold text-white drop-shadow-lg">Kitchen Dashboard</h1>
                             <ChefHat className="w-10 h-10 text-yellow-300" />
                         </div>
                         <p className="text-blue-100 text-lg">Real-time Order Management System</p>
+                        </div>
                     </div>
 
                     {/* Main Content */}
@@ -222,7 +238,7 @@ export default function KitchenDashboard({ stats: initialStats = {} }) {
 
                     {/* Footer Info */}
                     <div className="text-center text-blue-100 text-sm">
-                        <p>🍳 All systems operational • Last updated: <span className="font-mono">{new Date().toLocaleTimeString()}</span></p>
+                        <p>🍳 All systems operational • Last updated: <span className="font-mono">{formatPHTime(nowPH())}</span></p>
                     </div>
                 </div>
             </div>

@@ -18,13 +18,27 @@ import {
     Filter,
     RefreshCw,
     Download,
-    Upload
+    Upload,
+    Calculator
 } from 'lucide-react';
+import { todayPH } from '@/utils/phTime';
 
 export default function Ingredients({ ingredients: initialIngredients = [], onUpdate }) {
     const [ingredients, setIngredients] = useState(initialIngredients);
     const [searchTerm, setSearchTerm] = useState('');
     const [showAddModal, setShowAddModal] = useState(false);
+    const [showUsageExport, setShowUsageExport] = useState(false);
+    const [exportPeriod, setExportPeriod] = useState('today');
+
+    // Close usage export dropdown on outside click
+    useEffect(() => {
+        if (!showUsageExport) return;
+        const handler = (e) => {
+            if (!e.target.closest('[data-export-dropdown]')) setShowUsageExport(false);
+        };
+        document.addEventListener('mousedown', handler);
+        return () => document.removeEventListener('mousedown', handler);
+    }, [showUsageExport]);
     const [showEditModal, setShowEditModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [showBulkModal, setShowBulkModal] = useState(false);
@@ -33,10 +47,41 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
     const [notification, setNotification] = useState(null);
     
     // Form states
+    const [showCostCalc, setShowCostCalc] = useState(false);
+    const [costCalc, setCostCalc] = useState({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
+
+    const computePurchase = (calc, stockUnit) => {
+        const packSize = parseFloat(calc.packSize);
+        const convert = (val, from, to) => {
+            if (!val || from === to) return val;
+            if (from === 'g'  && to === 'kg') return val / 1000;
+            if (from === 'kg' && to === 'g')  return val * 1000;
+            if (from === 'ml' && to === 'l')  return val / 1000;
+            if (from === 'l'  && to === 'ml') return val * 1000;
+            return val;
+        };
+        const packInStockUnit = convert(packSize, calc.packUnit, stockUnit);
+        if (!packSize || !packInStockUnit) return null;
+
+        const qtyBought = parseFloat(calc.qtyPacks);
+        let stockQty = null;
+        if (qtyBought && packInStockUnit) {
+            stockQty = qtyBought * packInStockUnit;
+        }
+
+        const minPacksVal = parseFloat(calc.minPacks);
+        let minStock = null;
+        if (minPacksVal && packInStockUnit) {
+            minStock = minPacksVal * packInStockUnit;
+        }
+        return { stockQty, minStock, packInStockUnit };
+    };
+
     const [formData, setFormData] = useState({
         name: '',
         unit: 'kg',
         is_dry: true,
+        pieces_per_box: null,
         quantity: 0,
         min_stock: 1,
         cost_per_unit: 0
@@ -84,6 +129,21 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
     
     const outOfStockIngredients = ingredients.filter(ing => ing.quantity <= 0);
 
+    const formatStock = (ingredient) => {
+        if (ingredient.pieces_per_box && (ingredient.unit === 'piece' || ingredient.unit === 'pcs')) {
+            const boxes = Math.floor(ingredient.quantity / ingredient.pieces_per_box);
+            const loose = ingredient.quantity % ingredient.pieces_per_box;
+
+            if (loose > 0) {
+                return `${ingredient.quantity} pcs (${boxes} box, ${loose} loose)`;
+            }
+
+            return `${ingredient.quantity} pcs (${boxes} boxes)`;
+        }
+
+        return `${ingredient.quantity} ${ingredient.unit}`;
+    };
+
     // Show notification
     const showNotification = (message, type = 'success') => {
         setNotification({ message, type });
@@ -116,7 +176,7 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
             if (data.success) {
                 setIngredients([...ingredients, data.ingredient]);
                 setShowAddModal(false);
-                setFormData({ name: '', unit: 'kg', quantity: 0, min_stock: 1, cost_per_unit: 0 });
+                setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
                 showNotification('Ingredient added successfully');
             } else {
                 showNotification(data.message || 'Failed to add ingredient', 'error');
@@ -162,8 +222,15 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
         }
     };
 
-    // Handle delete ingredient
+    // Handle delete ingredient with validation
     const handleDeleteIngredient = async () => {
+        // Validate selected ingredient before attempting deletion
+        if (!selectedIngredient || !selectedIngredient.id || selectedIngredient.id === undefined || selectedIngredient.id === null) {
+            showNotification('Cannot delete: Invalid ingredient ID', 'error');
+            setShowDeleteModal(false);
+            return;
+        }
+
         setIsLoading(true);
 
         try {
@@ -226,26 +293,28 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
     // Export ingredients
     const exportIngredients = () => {
         const csv = [
-            ['Name', 'Unit', 'Current Stock', 'Min Stock', 'Cost/Unit', 'Total Value'],
-            ...ingredients.map(ing => {
-                const costPerUnit = Number(ing.cost_per_unit) || 0;
-                return [
-                    ing.name,
-                    ing.unit,
-                    ing.quantity,
-                    ing.min_stock,
-                    costPerUnit.toFixed(2),
-                    (ing.quantity * costPerUnit).toFixed(2)
-                ];
-            })
+            ['Name', 'Unit', 'Current Stock', 'Min Stock'],
+            ...ingredients.map(ing => [
+                ing.name,
+                ing.unit,
+                Number(ing.quantity).toFixed(3),
+                Number(ing.min_stock).toFixed(3),
+            ])
         ].map(row => row.join(',')).join('\n');
 
         const blob = new Blob([csv], { type: 'text/csv' });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `ingredients-${new Date().toISOString().split('T')[0]}.csv`;
+        a.download = `ingredients-${todayPH()}.csv`;
         a.click();
+    };
+
+    // Export usage report (Starting Stock / Used / Remaining) from backend
+    // Export usage report (Starting Stock / Used / Remaining) from backend
+    const exportUsageReport = (period) => {
+        window.location.href = `/admin/inventory/reports/export-usage?period=${period}`;
+        setShowUsageExport(false);
     };
 
     return (
@@ -273,17 +342,47 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                         <Package className="h-6 w-6 text-emerald-600" />
                         Ingredient Inventory
                     </h2>
-                    <p className="text-sm text-gray-500 mt-1">
-                        Manage your raw ingredients and stock levels
-                    </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-2 items-center">
+                    {/* Usage Report Export — Starting Stock / Used / Remaining */}
+                    <div className="relative" data-export-dropdown>
+                        <button
+                            onClick={() => setShowUsageExport(!showUsageExport)}
+                            className="px-4 py-2 bg-emerald-100 text-emerald-700 rounded-lg hover:bg-emerald-200 flex items-center gap-2"
+                        >
+                            <Download className="h-4 w-4" />
+                            Usage Report
+                        </button>
+                        {showUsageExport && (
+                            <div className="absolute right-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg z-50 w-48 overflow-hidden">
+                                <div className="px-3 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
+                                    Export Period
+                                </div>
+                                {[
+                                    { value: 'today', label: 'Today' },
+                                    { value: 'week',  label: 'This Week' },
+                                    { value: 'month', label: 'This Month' },
+                                ].map(opt => (
+                                    <button
+                                        key={opt.value}
+                                        onClick={() => exportUsageReport(opt.value)}
+                                        className="w-full text-left px-4 py-2.5 text-sm text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 flex items-center gap-2"
+                                    >
+                                        <Download className="h-3.5 w-3.5" />
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Raw ingredients list export */}
                     <button
                         onClick={exportIngredients}
                         className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
                     >
                         <Download className="h-4 w-4" />
-                        Export
+                        Export List
                     </button>
                     <button
                         onClick={() => setShowBulkModal(true)}
@@ -350,18 +449,10 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                             type="text"
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
-                            onKeyPress={(e) => e.key === 'Enter' && setSearchTerm(searchTerm)}
                             placeholder="Search ingredients by name or unit..."
                             className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
                         />
                     </div>
-                    <button
-                        onClick={() => {/* Search is already automatic, but we can add focus here */ document.querySelector('input[placeholder*="Search"]')?.focus()}}
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2"
-                    >
-                        <Search className="h-4 w-4" />
-                        Search
-                    </button>
                     {searchTerm && (
                         <button
                             onClick={() => setSearchTerm('')}
@@ -397,12 +488,6 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                 Min Stock
                             </th>
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                Cost/Unit
-                            </th>
-                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                Total Value
-                            </th>
-                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                                 Status
                             </th>
                             <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -412,8 +497,6 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                     </thead>
                     <tbody className="divide-y divide-gray-200">
                         {filteredIngredients.map((ingredient) => {
-                            const costPerUnit = Number(ingredient.cost_per_unit) || 0;
-                            const totalValue = ingredient.quantity * costPerUnit;
                             const isLowStock = ingredient.quantity <= ingredient.min_stock && ingredient.quantity > 0;
                             const isOutOfStock = ingredient.quantity <= 0;
                             
@@ -428,12 +511,10 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                             isOutOfStock ? 'text-red-600' :
                                             isLowStock ? 'text-amber-600' : 'text-gray-900'
                                         }`}>
-                                            {ingredient.quantity}
+                                            {formatStock(ingredient)}
                                         </span>
                                     </td>
                                     <td className="px-6 py-4 text-gray-600">{ingredient.min_stock}</td>
-                                    <td className="px-6 py-4 text-gray-600">₱{costPerUnit.toFixed(2)}</td>
-                                    <td className="px-6 py-4 font-medium text-gray-900">₱{totalValue.toFixed(2)}</td>
                                     <td className="px-6 py-4">
                                         {isOutOfStock ? (
                                             <span className="px-2 py-1 bg-red-100 text-red-700 rounded-full text-xs font-medium">
@@ -453,7 +534,17 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         <button
                                             onClick={() => {
                                                 setSelectedIngredient(ingredient);
-                                                setFormData(ingredient);
+                                                setFormData({
+                                                    name: ingredient.name,
+                                                    unit: ingredient.unit,
+                                                    is_dry: ingredient.is_dry ?? true,
+                                                    pieces_per_box: ingredient.pieces_per_box ?? null,
+                                                    quantity: ingredient.quantity ?? 0,
+                                                    min_stock: ingredient.min_stock ?? 1,
+                                                    cost_per_unit: ingredient.cost_per_unit ?? 0,
+                                                });
+                                                setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
+                                                setShowCostCalc(false);
                                                 setShowEditModal(true);
                                             }}
                                             className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg mr-2"
@@ -462,6 +553,10 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         </button>
                                         <button
                                             onClick={() => {
+                                                if (!ingredient.id) {
+                                                    showNotification('Cannot delete: Invalid ingredient ID', 'error');
+                                                    return;
+                                                }
                                                 setSelectedIngredient(ingredient);
                                                 setShowDeleteModal(true);
                                             }}
@@ -508,46 +603,40 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                     />
                                 </div>
 
-                                {/* Dry/Wet Toggle */}
-                                <div className="col-span-2">
+                                {/* Dry/Wet Toggle + Unit in one row */}
+                                <div>
                                     <label className="block text-sm font-medium text-gray-700 mb-2">
                                         Ingredient Type *
                                     </label>
-                                    <div className="flex bg-gray-100 rounded-lg p-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => setFormData({...formData, is_dry: true, unit: 'kg'})}
-                                            className={`flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all ${
-                                                formData.is_dry 
-                                                    ? 'bg-white text-emerald-700 shadow-sm' 
-                                                    : 'text-gray-600 hover:text-gray-900'
-                                            }`}
-                                        >
-                                            Dry (kg, g)
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setFormData({...formData, is_dry: false, unit: 'L'})}
-                                            className={`flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all ${
-                                                !formData.is_dry 
-                                                    ? 'bg-white text-blue-700 shadow-sm' 
-                                                    : 'text-gray-600 hover:text-gray-900'
-                                            }`}
-                                        >
-                                            Wet (L, mL)
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                                            Unit *
-                                        </label>
+                                    <div className="flex gap-2">
+                                        <div className="flex bg-gray-100 rounded-lg p-1 flex-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData({...formData, is_dry: true, unit: 'kg'})}
+                                                className={`flex-1 py-1.5 px-3 rounded-md text-sm font-medium transition-all ${
+                                                    formData.is_dry
+                                                        ? 'bg-white text-emerald-700 shadow-sm'
+                                                        : 'text-gray-600 hover:text-gray-900'
+                                                }`}
+                                            >
+                                                Dry (kg, g)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData({...formData, is_dry: false, unit: 'L'})}
+                                                className={`flex-1 py-1.5 px-3 rounded-md text-sm font-medium transition-all ${
+                                                    !formData.is_dry
+                                                        ? 'bg-white text-blue-700 shadow-sm'
+                                                        : 'text-gray-600 hover:text-gray-900'
+                                                }`}
+                                            >
+                                                Wet (L, mL)
+                                            </button>
+                                        </div>
                                         <select
                                             value={formData.unit}
                                             onChange={(e) => setFormData({...formData, unit: e.target.value})}
-                                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+                                            className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm"
                                             required
                                         >
                                             {getUnitOptions().map(option => (
@@ -557,55 +646,149 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                             ))}
                                         </select>
                                     </div>
-
-
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                                            Cost per Unit (₱) *
-                                        </label>
-                                        <input
-                                            type="number"
-                                            step="0.01"
-                                            min="0"
-                                            value={formData.cost_per_unit}
-                                            onChange={(e) => setFormData({...formData, cost_per_unit: parseFloat(e.target.value)})}
-                                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                                            required
-                                        />
-                                    </div>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                                            Current Stock *
-                                        </label>
-                                        <input
-                                            type="number"
-                                            step="0.001"
-                                            min="0"
-                                            value={formData.quantity}
-                                            onChange={(e) => setFormData({...formData, quantity: parseFloat(e.target.value)})}
-                                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                                            required
-                                        />
-                                    </div>
+                                {/* Purchase Entry — fills cost + stock together */}
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50 overflow-hidden">
+                                    <button type="button"
+                                        onClick={() => setShowCostCalc(v => !v)}
+                                        className="w-full flex items-center justify-between px-4 py-2.5 text-sm font-medium text-emerald-700 hover:bg-emerald-100 transition-colors">
+                                        <span className="flex items-center gap-2"><Calculator className="h-4 w-4" /> Purchase Entry</span>
+                                        <span className="text-xs text-emerald-500">{showCostCalc ? 'Hide ▲' : 'Fill from purchase ▼'}</span>
+                                    </button>
+                                    {showCostCalc && (() => {
+                                        const result = computePurchase(costCalc, formData.unit);
+                                        return (
+                                            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-emerald-200">
+                                                {/* Row 1: pack size + price per pack */}
+                                                <div className="grid grid-cols-2 gap-3">
+                                                    <div>
+                                                        <p className="text-xs text-gray-500 mb-1">Pack size</p>
+                                                        <div className="flex gap-1">
+                                                            <input type="number" min="0" step="any" placeholder="e.g. 500"
+                                                                value={costCalc.packSize}
+                                                                onChange={e => setCostCalc(p => ({...p, packSize: e.target.value}))}
+                                                                className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
+                                                            <select value={costCalc.packUnit}
+                                                                onChange={e => setCostCalc(p => ({...p, packUnit: e.target.value}))}
+                                                                className="px-2 py-1.5 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-emerald-500 text-sm">
+                                                                {['g','kg','ml','l','pcs'].map(u => <option key={u} value={u}>{u}</option>)}
+                                                            </select>
+                                                        </div>
+                                                    </div>
+                                                </div>
 
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                                            Min Stock Alert *
-                                        </label>
-                                        <input
-                                            type="number"
-                                            step="0.001"
-                                            min="0"
-                                            value={formData.min_stock}
-                                            onChange={(e) => setFormData({...formData, min_stock: parseFloat(e.target.value)})}
-                                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                                            required
-                                        />
-                                    </div>
+                                                {/* Row 2: qty bought */}
+                                                <div>
+                                                    <p className="text-xs text-gray-500 mb-1">How many packs did you buy?</p>
+                                                    <input type="number" min="0" step="any" placeholder="e.g. 3"
+                                                        value={costCalc.qtyPacks}
+                                                        onChange={e => setCostCalc(p => ({...p, qtyPacks: e.target.value}))}
+                                                        className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
+                                                </div>
+
+                                                {/* Min stock alert */}
+                                                <div>
+                                                    <p className="text-xs text-gray-500 mb-1">
+                                                        Alert when below how many packs?
+                                                        <span className="text-gray-400 ml-1">(optional)</span>
+                                                    </p>
+                                                    <input type="number" min="0" step="any" placeholder="e.g. 2"
+                                                        value={costCalc.minPacks}
+                                                        onChange={e => setCostCalc(p => ({...p, minPacks: e.target.value}))}
+                                                        className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
+                                                </div>
+
+
+
+
+                                                {/* Live results */}
+                                                {result && (result.stockQty) && (
+                                                    <div className="bg-white border border-emerald-300 rounded-lg p-3 space-y-1.5">
+                                                        {result.stockQty && (
+                                                            <div className="flex justify-between text-xs">
+                                                                <span className="text-gray-500">Stock to add</span>
+                                                                <span className="font-semibold text-emerald-700">{result.stockQty.toFixed(3)} {formData.unit}</span>
+                                                            </div>
+                                                        )}
+                                                        {result.minStock && (
+                                                            <div className="flex justify-between text-xs">
+                                                                <span className="text-gray-500">Min stock alert</span>
+                                                                <span className="font-semibold text-amber-600">{result.minStock.toFixed(3)} {formData.unit}</span>
+                                                            </div>
+                                                        )}
+                                                        <button type="button"
+                                                            onClick={() => {
+                                                                const updates = {};
+                                                                if (result.stockQty)   updates.quantity     = parseFloat(result.stockQty.toFixed(3));
+                                                                if (result.minStock)   updates.min_stock    = parseFloat(result.minStock.toFixed(3));
+                                                                setFormData(p => ({...p, ...updates}));
+                                                                setShowCostCalc(false);
+                                                            }}
+                                                            className="w-full mt-1 px-3 py-1.5 bg-emerald-600 text-white text-xs rounded-lg hover:bg-emerald-700 font-medium">
+                                                            Apply to form
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
+
+                                {/* Applied values summary — shown when any value is non-default */}
+                                {(formData.quantity > 0 || formData.min_stock !== 1) && (
+                                    <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 grid grid-cols-2 gap-2 text-center">
+                                        <div>
+                                            <p className="text-xs text-gray-400">Stock</p>
+                                            <p className="text-sm font-semibold text-gray-800">{Number(formData.quantity).toFixed(3)} {formData.unit}</p>
+                                        </div>
+                                        <div>
+                                            <p className="text-xs text-gray-400">Min Alert</p>
+                                            <p className="text-sm font-semibold text-gray-800">{Number(formData.min_stock).toFixed(3)} {formData.unit}</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Manual override — collapsed by default */}
+                                <details className="group">
+                                    <summary className="cursor-pointer text-xs text-gray-400 hover:text-gray-600 select-none list-none flex items-center gap-1">
+                                        <span className="group-open:rotate-90 transition-transform inline-block">▶</span>
+                                        Enter values manually
+                                    </summary>
+                                    <div className="mt-3 space-y-3">
+                                        <div>
+                                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                                    Current Stock
+                                                </label>
+                                                <input type="number" step="0.001" min="0"
+                                                    value={formData.quantity}
+                                                    onChange={(e) => setFormData({...formData, quantity: parseFloat(e.target.value) || 0})}
+                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
+                                            </div>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                                    Min Stock Alert
+                                                </label>
+                                                <input type="number" step="0.001" min="0"
+                                                    value={formData.min_stock}
+                                                    onChange={(e) => setFormData({...formData, min_stock: parseFloat(e.target.value) || 0})}
+                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
+                                            </div>
+                                            {(formData.unit === 'box' || formData.unit === 'pack') && (
+                                                <div>
+                                                    <label className="block text-xs font-medium text-gray-600 mb-1">
+                                                        Pieces per Box
+                                                    </label>
+                                                    <input type="number" min="1" step="1" placeholder="e.g. 12"
+                                                        value={formData.pieces_per_box ?? ''}
+                                                        onChange={(e) => setFormData({...formData, pieces_per_box: e.target.value ? parseInt(e.target.value, 10) : null})}
+                                                        className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
 
                             <div className="p-6 border-t border-gray-200 flex justify-end gap-3">
@@ -614,7 +797,9 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                     onClick={() => {
                                         setShowAddModal(false);
                                         setShowEditModal(false);
-                                    setFormData({ name: '', unit: 'kg', is_dry: true, quantity: 0, min_stock: 1, cost_per_unit: 0 });
+                                        setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
+                                        setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
+                                        setShowCostCalc(false);
 
                                     }}
                                     className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"

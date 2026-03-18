@@ -25,15 +25,15 @@ import {
     ClipboardList,
     History
 } from 'lucide-react';
+import AdminLayout from '@/Layouts/AdminLayout';
+import { Head } from '@inertiajs/react';
 import Ingredients from './Ingredients';
 import RecipeManager from '../../../Components/RecipeManager';
 import LowStockWidget from './Widgets/LowStockWidget';
 
-export default function InventoryIndex({ ingredients: initialIngredients, items, stats }) {
+export default function InventoryIndex({ auth, ingredients: initialIngredients, items, stats }) {
     const [activeTab, setActiveTab] = useState('ingredients');
     const [ingredients, setIngredients] = useState(initialIngredients || []);
-    const [itemsList, setItemsList] = useState(items || []);
-    const [itemSearchTerm, setItemSearchTerm] = useState('');
     const [localStats, setLocalStats] = useState(stats || {
         total_ingredients: 0,
         total_items_with_recipe: 0,
@@ -46,48 +46,43 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
     const [isLoading, setIsLoading] = useState(false);
     const [notification, setNotification] = useState(null);
 
-    // Fetch ingredients from API
+    // Fetch ingredients and fresh stats from API
     const fetchIngredients = async () => {
         try {
-            const response = await fetch('/admin/inventory/ingredients');
-            const data = await response.json();
-            if (data.success) {
-                setIngredients(data.ingredients);
-                setAvailableIngredients(data.ingredients);
-                updateStats(data.ingredients);
+            const [ingResponse, statsResponse] = await Promise.all([
+                fetch('/admin/inventory/ingredients'),
+                fetch('/admin/inventory/stats'),
+            ]);
+            const ingData = await ingResponse.json();
+            if (ingData.success) {
+                setIngredients(ingData.ingredients);
+                setAvailableIngredients(ingData.ingredients);
+                // Derive low-stock count from fresh ingredient data
+                const lowStock = ingData.ingredients.filter(
+                    ing => ing.quantity <= ing.min_stock
+                ).length;
+                setLocalStats(prev => ({
+                    ...prev,
+                    total_ingredients: ingData.ingredients.length,
+                    low_stock_ingredients: lowStock,
+                }));
+            }
+            // If the /stats endpoint exists, use it for recipe counts which
+            // cannot be derived from the ingredients list alone.
+            if (statsResponse.ok) {
+                const statsData = await statsResponse.json();
+                if (statsData.success && statsData.stats) {
+                    setLocalStats(prev => ({ ...prev, ...statsData.stats }));
+                }
             }
         } catch (error) {
             console.error('Failed to fetch ingredients:', error);
         }
     };
 
-    // Fetch items with recipes
-    const fetchItemsWithRecipes = async () => {
-        try {
-            const response = await fetch('/admin/inventory/items-with-recipes');
-            const data = await response.json();
-            if (data.success) {
-                setItemsList(data.items);
-            }
-        } catch (error) {
-            console.error('Failed to fetch items:', error);
-        }
-    };
-
-    // Update stats based on ingredients
-    const updateStats = (ingredientsList) => {
-        const lowStock = ingredientsList.filter(ing => ing.quantity <= ing.min_stock).length;
-        setLocalStats(prev => ({
-            ...prev,
-            total_ingredients: ingredientsList.length,
-            low_stock_ingredients: lowStock
-        }));
-    };
-
     // Initial data load
     useEffect(() => {
         fetchIngredients();
-        fetchItemsWithRecipes();
     }, []);
 
     // Update available ingredients when ingredients change
@@ -128,7 +123,6 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
                 showNotification('Recipe saved successfully!');
                 setShowRecipeManager(false);
                 setSelectedItem(null);
-                fetchItemsWithRecipes();
             } else {
                 showNotification(data.message || 'Failed to save recipe', 'error');
             }
@@ -183,19 +177,13 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
 
     const tabs = [
         { id: 'ingredients', label: 'Ingredients', icon: Package },
-        { id: 'items', label: 'Items & Recipes', icon: ChefHat },
-        { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingCart },
-        { id: 'suppliers', label: 'Suppliers', icon: Truck },
-        { id: 'reports', label: 'Reports', icon: BarChart3 }
     ];
 
     // Filter items based on search term
-    const filteredItems = itemsList.filter(item =>
-        item.name.toLowerCase().includes(itemSearchTerm.toLowerCase()) ||
-        (item.category?.name && item.category.name.toLowerCase().includes(itemSearchTerm.toLowerCase()))
-    );
 
     return (
+        <AdminLayout auth={auth}>
+            <Head title="Inventory Management" />
         <div className="space-y-6">
             {/* Notifications */}
             {notification && (
@@ -220,15 +208,11 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
                         <Package className="h-8 w-8 text-emerald-600" />
                         Inventory Management
                     </h1>
-                    <p className="text-gray-500 mt-1">
-                        Manage ingredients, recipes, and stock levels
-                    </p>
                 </div>
                 <div className="flex gap-2">
                     <button
                         onClick={() => {
                             fetchIngredients();
-                            fetchItemsWithRecipes();
                         }}
                         className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
                     >
@@ -281,114 +265,6 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
                             ingredients={ingredients} 
                             onUpdate={() => fetchIngredients()}
                         />
-                    )}
-
-                    {activeTab === 'items' && (
-                        <div className="space-y-6">
-                            <div className="flex justify-between items-center">
-                                <h2 className="text-lg font-semibold text-gray-900">Items & Recipes</h2>
-                                <p className="text-sm text-gray-500">
-                                    {localStats.total_items_with_recipe} of {itemsList.length} items have recipes
-                                </p>
-                            </div>
-
-                            {/* Search */}
-                            <div className="bg-gray-50 rounded-xl p-4 border border-gray-200">
-                                <div className="flex gap-2">
-                                    <div className="relative flex-1">
-                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-                                        <input
-                                            type="text"
-                                            value={itemSearchTerm}
-                                            onChange={(e) => setItemSearchTerm(e.target.value)}
-                                            placeholder="Search items by name or category..."
-                                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                                        />
-                                    </div>
-                                    {itemSearchTerm && (
-                                        <button
-                                            onClick={() => setItemSearchTerm('')}
-                                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
-                                        >
-                                            <X className="h-4 w-4" />
-                                            Clear
-                                        </button>
-                                    )}
-                                </div>
-                                {itemSearchTerm && (
-                                    <p className="text-sm text-gray-500 mt-2">
-                                        Showing {filteredItems.length} of {itemsList.length} items
-                                    </p>
-                                )}
-                            </div>
-
-                            {/* Items Grid */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                {filteredItems.map((item) => (
-                                    <div 
-                                        key={item.id} 
-                                        className="bg-white rounded-xl p-4 border border-gray-200 hover:border-emerald-300 transition-colors"
-                                    >
-                                        <div className="flex justify-between items-start mb-3">
-                                            <div>
-                                                <h3 className="font-semibold text-gray-900">{item.name}</h3>
-                                                <p className="text-sm text-gray-500">{item.category?.name || 'Uncategorized'}</p>
-                                            </div>
-                                            <span className="px-2 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-medium">
-                                                ₱{Number(item.price).toFixed(2)}
-                                            </span>
-                                        </div>
-
-                                        <div className="mb-3">
-                                            {item.ingredients && item.ingredients.length > 0 ? (
-                                                <div>
-                                                    <p className="text-xs text-gray-500 mb-2">
-                                                        {item.ingredients.length} ingredient(s) in recipe
-                                                    </p>
-                                                    <div className="flex flex-wrap gap-1">
-                                                        {item.ingredients.slice(0, 3).map((ing, idx) => (
-                                                            <span 
-                                                                key={idx}
-                                                                className="px-2 py-0.5 bg-gray-100 text-gray-600 rounded text-xs"
-                                                            >
-                                                                {ing.name}
-                                                            </span>
-                                                        ))}
-                                                        {item.ingredients.length > 3 && (
-                                                            <span className="px-2 py-0.5 bg-gray-100 text-gray-600 rounded text-xs">
-                                                                +{item.ingredients.length - 3} more
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            ) : (
-                                                <div className="flex items-center gap-2 text-amber-600">
-                                                    <AlertTriangle className="h-4 w-4" />
-                                                    <span className="text-sm">No recipe set</span>
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        <button
-                                            onClick={() => openRecipeManager(item)}
-                                            className="w-full px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium flex items-center justify-center gap-2"
-                                        >
-                                            <ChefHat className="h-4 w-4" />
-                                            {item.ingredients && item.ingredients.length > 0 ? 'Edit Recipe' : 'Add Recipe'}
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-
-                            {filteredItems.length === 0 && (
-                                <div className="text-center py-12">
-                                    <ChefHat className="h-12 w-12 mx-auto text-gray-300 mb-3" />
-                                    <p className="text-gray-500">
-                                        {itemSearchTerm ? 'No items match your search' : 'No items found'}
-                                    </p>
-                                </div>
-                            )}
-                        </div>
                     )}
 
                     {activeTab === 'purchase-orders' && (
@@ -447,14 +323,6 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
                                     <h3 className="font-medium text-gray-900">Stock Valuation</h3>
                                     <p className="text-sm text-gray-500 mt-1">Current inventory value</p>
                                 </a>
-                                <a
-                                    href="/admin/inventory/reports/forecasting"
-                                    className="bg-white rounded-xl p-6 border border-gray-200 hover:border-emerald-300 transition-colors"
-                                >
-                                    <TrendingUp className="h-8 w-8 text-amber-600 mb-3" />
-                                    <h3 className="font-medium text-gray-900">Forecasting</h3>
-                                    <p className="text-sm text-gray-500 mt-1">Predict future stock needs</p>
-                                </a>
                             </div>
                         </div>
                     )}
@@ -474,5 +342,6 @@ export default function InventoryIndex({ ingredients: initialIngredients, items,
                 />
             )}
         </div>
+        </AdminLayout>
     );
 }

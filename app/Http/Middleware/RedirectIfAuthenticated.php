@@ -24,17 +24,13 @@ class RedirectIfAuthenticated
                 $user = Auth::user();
                 
                 // Redirect based on user role
-                if ($user->isAdmin()) {
-                    return redirect()->route('admin.dashboard');
-                } elseif ($user->isKitchen()) {
-                    return redirect('/kitchen');
-                } elseif ($user->isResto() || $user->isRestoAdmin()) {
-                    return redirect('/cashier');
-                } elseif ($user->isCustomer()) {
-                    return redirect('/menu');
-                }
-                
-                return redirect(RouteServiceProvider::HOME);
+                return match($user->role) {
+                    'admin', 'manager' => redirect()->route('admin.dashboard'),
+                    'kitchen'          => redirect('/admin/kitchen'),
+                    'resto'            => redirect('/cashier/dashboard'),
+                    'customer'         => redirect('/menu'),
+                    default            => redirect(RouteServiceProvider::HOME),
+                };
             }
         }
 

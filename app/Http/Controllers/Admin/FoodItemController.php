@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\Category;
+use App\Models\InventoryPool;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -14,6 +15,8 @@ use Inertia\Inertia;
 
 class FoodItemController extends Controller
 {
+    private const LOW_STOCK_SERVING_THRESHOLD = 3;
+
     /**
      * Display a listing of the resource.
      */
@@ -60,52 +63,49 @@ class FoodItemController extends Controller
         // Handle API/JSON requests
         if ($request->wantsJson() || $request->ajax() || $request->has('limit')) {
             $limit = $request->get('limit', 1000);
-            $items = $query->with('ingredients')->limit($limit)->get();
+            $items = $query->with('ingredients.stocks.pool')->limit($limit)->get();
+
+            // Filter by role using menu_visibility
+            $role = strtolower((string) optional($request->user())->role);
+            $items = $items->filter(function ($item) use ($role) {
+                $vis = $item->menu_visibility ?? 'both';
+                if ($role === 'kitchen') return in_array($vis, ['kitchen', 'both']);
+                if (in_array($role, ['resto', 'cashier', 'kitchen_resto'])) return in_array($vis, ['resto', 'both']);
+                return true; // admin sees all
+            })->values();
             
             return response()->json([
                 'success' => true,
                 'items' => $items->map(function ($item) {
-                    return [
-                        'id' => $item->id,
-                        'name' => $item->name,
-                        'description' => $item->description,
-                        'price' => (float)$item->price,
-                        'category_id' => $item->category_id,
-                        'category_name' => $item->category->name ?? '',
-                        'is_available' => (bool)$item->is_available,
-                        'is_featured' => (bool)$item->is_featured,
-                        'stock_quantity' => (int)$item->stock_quantity,
-                        'low_stock_threshold' => (int)$item->low_stock_threshold,
-                        'sort_order' => (int)$item->sort_order,
-                        'image' => $item->image,
-                        'pricing_type' => $item->pricing_type ?? 'single',
-                        'price_solo' => $item->price_solo ? (float)$item->price_solo : null,
-                        'price_whole' => $item->price_whole ? (float)$item->price_whole : null,
-                        'has_recipe' => (bool)$item->has_recipe,
-                        'ingredients' => $item->ingredients->map(function($ing) {
-                            return [
-                                'id' => $ing->id,
-                                'name' => $ing->name,
-                                'quantity_required' => (float)$ing->pivot->quantity_required,
-                                'unit' => $ing->pivot->unit ?? $ing->unit,
-                                'notes' => $ing->pivot->notes,
-                                'cost_per_unit' => (float)$ing->cost_per_unit,
-                                'quantity' => (float)$ing->quantity,
-                            ];
-                        }),
-                    ];
+                    return $this->formatItem($item);
                 }),
             ]);
         }
 
         // For Inertia view
-        $items = $query->paginate(15);
-        $categories = Category::where('is_active', true)->orderBy('sort_order', 'asc')->get();
+        $role = strtolower((string) optional($request->user())->role);
+        $allItems = $query->paginate(15);
 
-        return Inertia::render('Admin/FoodItems/Index', [
-            'items' => $items,
+        // Filter categories by role
+        $categories = Category::where('is_active', true)->orderBy('sort_order', 'asc')->get()->filter(function ($cat) use ($role) {
+            $isKitchenCat = (bool) $cat->is_kitchen_category;
+            if ($role === 'kitchen') return $isKitchenCat;
+            if (in_array($role, ['resto', 'cashier', 'kitchen_resto'])) return !$isKitchenCat;
+            return true; // admin sees all
+        })->values();
+
+        // Filter items by role using menu_visibility
+        $allItemsFiltered = collect($allItems->items())->filter(function ($item) use ($role) {
+            $vis = $item->menu_visibility ?? 'both';
+            if ($role === 'kitchen') return in_array($vis, ['kitchen', 'both']);
+            if (in_array($role, ['resto', 'cashier', 'kitchen_resto'])) return in_array($vis, ['resto', 'both']);
+            return true; // admin sees all
+        })->values();
+
+        return Inertia::render('Admin/Foods', [
             'categories' => $categories,
-            'filters' => $request->only(['search', 'category_id', 'is_featured', 'status', 'low_stock']),
+            'items'      => $allItemsFiltered->map(fn ($item) => $this->formatItem($item))->values(),
+            'filters'    => $request->only(['search', 'category_id', 'is_featured', 'status', 'low_stock']),
         ]);
     }
 
@@ -154,6 +154,17 @@ class FoodItemController extends Controller
             $validated['is_featured'] = isset($validated['is_featured']) ? (bool)$validated['is_featured'] : false;
             $validated['pricing_type'] = $validated['pricing_type'] ?? 'single';
             $validated['has_recipe'] = isset($validated['has_recipe']) ? (bool)$validated['has_recipe'] : false;
+            $validated['inventory_pool_code'] = $this->resolvePoolFromCategory((int) $validated['category_id']);
+
+            // Force menu_visibility based on role (server-side safety net)
+            $userRole = strtolower((string) optional($request->user())->role);
+            if ($userRole === 'kitchen') {
+                $validated['menu_visibility'] = 'kitchen';
+            } elseif (in_array($userRole, ['resto', 'cashier', 'kitchen_resto'])) {
+                $validated['menu_visibility'] = 'resto';
+            } else {
+                $validated['menu_visibility'] = $request->input('menu_visibility', 'both'); // admin chooses
+            }
             
             // Set price based on pricing type
             if (($validated['pricing_type'] ?? 'single') === 'dual') {
@@ -194,7 +205,7 @@ class FoodItemController extends Controller
             
             // Load relationships
             $item->load('category');
-            $item->load('ingredients');
+            $item->load('ingredients.stocks.pool');
             
             DB::commit();
 
@@ -273,6 +284,7 @@ class FoodItemController extends Controller
             $validated['is_featured'] = isset($validated['is_featured']) ? (bool)$validated['is_featured'] : $item->is_featured;
             $validated['pricing_type'] = $validated['pricing_type'] ?? $item->pricing_type ?? 'single';
             $validated['has_recipe'] = isset($validated['has_recipe']) ? (bool)$validated['has_recipe'] : $item->has_recipe ?? false;
+            $validated['inventory_pool_code'] = $this->resolvePoolFromCategory((int) $validated['category_id']);
             
             // Set price based on pricing type
             if (($validated['pricing_type'] ?? 'single') === 'dual') {
@@ -316,7 +328,7 @@ class FoodItemController extends Controller
             
             // Load relationships
             $item->load('category');
-            $item->load('ingredients');
+            $item->load('ingredients.stocks.pool');
             
             DB::commit();
 
@@ -573,6 +585,12 @@ class FoodItemController extends Controller
     /**
      * Get dashboard statistics
      */
+    private function resolvePoolFromCategory(int $categoryId): string
+    {
+        $isKitchenCategory = Category::whereKey($categoryId)->value('is_kitchen_category');
+        return $isKitchenCategory ? InventoryPool::KITCHEN : InventoryPool::RESTO;
+    }
+
     private function getStats()
     {
         return [
@@ -592,7 +610,7 @@ class FoodItemController extends Controller
             cache()->put('menu_last_updated', now()->timestamp, 60);
             Log::info('Menu update broadcasted', ['timestamp' => now()->timestamp]);
         } catch (\Exception $e) {
-            Log::error('Failed to broadcast menu update: ' . $e->getMessage());
+Log::error('Failed to broadcast menu update: ' . $e->getMessage());
         }
     }
 
@@ -601,13 +619,9 @@ class FoodItemController extends Controller
      */
     private function formatItem($item)
     {
-        // Load ingredients if not already loaded
-        if (!$item->relationLoaded('ingredients')) {
-            $item->load('ingredients');
-        }
-        if (!$item->relationLoaded('category')) {
-            $item->load('category');
-        }
+        $item->loadMissing(['category', 'ingredients.stocks.pool']);
+        $poolCode = $this->resolveItemPoolCode($item);
+        $inventory = $this->buildInventorySnapshot($item, $poolCode);
 
         return [
             'id' => $item->id,
@@ -615,6 +629,7 @@ class FoodItemController extends Controller
             'description' => $item->description,
             'price' => (float)$item->price,
             'category_id' => $item->category_id,
+            'inventory_pool_code' => $poolCode,
             'category_name' => $item->category->name ?? '',
             'is_available' => (bool)$item->is_available,
             'is_featured' => (bool)$item->is_featured,
@@ -626,17 +641,232 @@ class FoodItemController extends Controller
             'price_solo' => $item->price_solo ? (float)$item->price_solo : null,
             'price_whole' => $item->price_whole ? (float)$item->price_whole : null,
             'has_recipe' => (bool)$item->has_recipe,
-            'ingredients' => $item->ingredients->map(function($ing) {
-                return [
-                    'id' => $ing->id,
-                    'name' => $ing->name,
-                    'quantity_required' => (float)$ing->pivot->quantity_required,
-                    'unit' => $ing->pivot->unit ?? $ing->unit,
-                    'notes' => $ing->pivot->notes,
-                    'cost_per_unit' => (float)$ing->cost_per_unit,
-                    'quantity' => (float)$ing->quantity,
-                ];
-            }),
+            'menu_visibility' => $item->menu_visibility ?? 'both',
+            'inventory_status' => $inventory['status'],
+            'inventory_status_label' => $inventory['label'],
+            'inventory_available_servings' => $inventory['available_servings'],
+            'ingredients' => $item->ingredients->flatMap(fn ($ing) => $this->expandDualIngredientRow($ing, $poolCode))->values(),
         ];
     }
+
+    private function resolveItemPoolCode(Item $item): string
+    {
+        // Shared inventory — always use combined pool for availability checks
+        return 'combined';
+    }
+
+    private function availableIngredientQuantityForPool($ingredient, string $poolCode): float
+    {
+        // Shared inventory — sum all pools for combined, otherwise filter by pool
+        if ($poolCode === 'combined') {
+            return (float) $ingredient->stocks->sum('quantity');
+        }
+        return (float) optional(
+            $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
+        )->quantity;
+    }
+
+    private function buildInventorySnapshot(Item $item, string $poolCode): array
+    {
+        if ($item->ingredients->isEmpty()) {
+            return [
+                'status' => 'no_recipe',
+                'label' => 'No Recipe',
+                'available_servings' => null,
+            ];
+        }
+
+        $availableServings = null;
+
+        foreach ($item->ingredients as $ingredient) {
+            $required = (float) ($ingredient->pivot->quantity_required ?? 0);
+            if ($required <= 0) {
+                continue;
+            }
+
+            $available = $this->availableIngredientQuantityForPool($ingredient, $poolCode);
+            $requiredUnit = (string) ($ingredient->pivot->unit ?? $ingredient->unit ?? '');
+            $stockUnit = (string) ($ingredient->unit ?? '');
+            $requiredInStockUnit = $this->convertQuantity($required, $requiredUnit, $stockUnit);
+            $effectiveRequired = $requiredInStockUnit ?? $required;
+            if ($effectiveRequired <= 0) {
+                continue;
+            }
+
+            $servings = max(0, (int) floor($available / $effectiveRequired));
+            $availableServings = $availableServings === null
+                ? $servings
+                : min($availableServings, $servings);
+        }
+
+        if ($availableServings === null) {
+            return [
+                'status' => 'no_recipe',
+                'label' => 'No Recipe',
+                'available_servings' => null,
+            ];
+        }
+
+        if ($availableServings <= 0) {
+            return [
+                'status' => 'out',
+                'label' => 'Out of Stock',
+                'available_servings' => 0,
+            ];
+        }
+
+        if ($availableServings <= self::LOW_STOCK_SERVING_THRESHOLD) {
+            return [
+                'status' => 'low',
+                'label' => 'Low Stock',
+                'available_servings' => $availableServings,
+            ];
+        }
+
+        return [
+            'status' => 'in',
+            'label' => 'In Stock',
+            'available_servings' => $availableServings,
+        ];
+    }
+
+    private function convertQuantity(float $quantity, ?string $fromUnit, ?string $toUnit): ?float
+    {
+        $from = $this->normalizeUnit($fromUnit);
+        $to = $this->normalizeUnit($toUnit);
+
+        if ($from === '' || $to === '' || $from === $to) {
+            return $quantity;
+        }
+
+        if ($from === 'g' && $to === 'kg') {
+            return $quantity / 1000;
+        }
+
+        if ($from === 'kg' && $to === 'g') {
+            return $quantity * 1000;
+        }
+
+        if ($from === 'ml' && $to === 'l') {
+            return $quantity / 1000;
+        }
+
+        if ($from === 'l' && $to === 'ml') {
+            return $quantity * 1000;
+        }
+
+        return null;
+    }
+
+    private function normalizeUnit(?string $unit): string
+    {
+        $normalized = strtolower(trim((string) $unit));
+
+        return match ($normalized) {
+            'gram', 'grams', 'gm', 'gms' => 'g',
+            'kilogram', 'kilograms', 'kgs' => 'kg',
+            'liter', 'litre', 'liters', 'litres', 'ltr', 'ltrs' => 'l',
+            'milliliter', 'millilitre', 'milliliters', 'millilitres', 'mls' => 'ml',
+            'pcs', 'pc', 'pieces' => 'piece',
+            default => $normalized,
+        };
+    }
+
+    /**
+     * Clear all food items from the menu (keeps categories)
+     */
+    public function clearAll(Request $request)
+    {
+        try {
+            DB::beginTransaction();
+
+            // Get all items
+            $items = Item::all();
+            
+            $deletedCount = 0;
+            $failedCount = 0;
+            $failedItems = [];
+
+            foreach ($items as $item) {
+                // Check if item is used in any sales
+                if ($item->saleItems()->count() > 0) {
+                    $failedCount++;
+                    $failedItems[] = $item->name;
+                    continue;
+                }
+
+                // Delete image if exists
+                if ($item->image) {
+                    Storage::disk('public')->delete($item->image);
+                }
+
+                // Detach ingredients
+                $item->ingredients()->detach();
+
+                // Delete item sizes if any
+                $item->itemSizes()->delete();
+
+                // Delete the item
+                $item->delete();
+                $deletedCount++;
+            }
+            
+            DB::commit();
+
+            // Broadcast menu update to POS and Kitchen
+            $this->broadcastMenuUpdate();
+
+            // Get updated stats
+            $stats = $this->getStats();
+
+            if ($failedCount > 0) {
+                return response()->json([
+                    'success' => true,
+                    'message' => "Cleared {$deletedCount} items. {$failedCount} items could not be deleted (they have sales history).",
+                    'failed_items' => $failedItems,
+                    'stats' => $stats,
+                ]);
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => "Successfully cleared {$deletedCount} food items from the menu!",
+                'stats' => $stats,
+            ]);
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('Failed to clear food menu: ' . $e->getMessage());
+            
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to clear food menu: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * Expand a single pivot row with [dual:SOLO:WHOLE] notes into two rows.
+     * Used to work around Laravel sync() overwriting duplicate ingredient_id keys.
+     */
+    private function expandDualIngredientRow($ing, string $poolCode): array
+    {
+        $notes    = $ing->pivot->notes ?? '';
+        $qty      = (float)$ing->pivot->quantity_required;
+        $unit     = $ing->pivot->unit ?? $ing->unit;
+        $cost     = (float)$ing->cost_per_unit;
+        $stock    = $this->availableIngredientQuantityForPool($ing, $poolCode);
+        $base     = ['id'=>$ing->id,'name'=>$ing->name,'unit'=>$unit,'cost_per_unit'=>$cost,'quantity'=>$stock];
+
+        if (preg_match('/^\[dual:([\d.]+):([\d.]+)\]\s*/', $notes, $m)) {
+            $cleanNotes = preg_replace('/^\[dual:[\d.]+:[\d.]+\]\s*/', '', $notes);
+            return [
+                array_merge($base, ['quantity_required'=>(float)$m[1], 'notes'=>'[portion:solo] '.$cleanNotes, 'portion'=>'solo']),
+                array_merge($base, ['quantity_required'=>(float)$m[2], 'notes'=>'[portion:whole] '.$cleanNotes, 'portion'=>'whole']),
+            ];
+        }
+
+        return [array_merge($base, ['quantity_required'=>$qty, 'notes'=>$notes])];
+    }
+
 }

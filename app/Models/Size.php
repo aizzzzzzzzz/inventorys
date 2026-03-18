@@ -28,4 +28,10 @@ class Size extends Model
     {
         return $this->hasMany(ItemSize::class);
     }
+
+    // Relationship with kitchen_item_sizes
+    public function kitchenItemSizes()
+    {
+        return $this->hasMany(KitchenItemSize::class);
+    }
 }

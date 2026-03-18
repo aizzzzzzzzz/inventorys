@@ -5,22 +5,22 @@ import {
     LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, 
     Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell 
 } from 'recharts';
+import { todayPH, formatPHDate, formatPHDateTime } from '@/utils/phTime';
 
 // Format currency in Philippine Peso
 const formatPeso = (amount) => {
     return `₱${parseFloat(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
 };
 
-// Format date
+// Format date - using phTime.js utility
 const formatDate = (dateString) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return formatPHDate(dateString);
 };
 
 export default function Reports({ auth, salesData = [], expensesData = [], salesRecordsData = [], topItems = [], stockAlerts = [], startDate, endDate, totals }) {
     const { data, setData, post, processing, errors } = useForm({
-        start_date: startDate || new Date().toISOString().split('T')[0],
-        end_date: endDate || new Date().toISOString().split('T')[0],
+        start_date: startDate || todayPH(),
+        end_date: endDate || todayPH(),
     });
 
     const [activeTab, setActiveTab] = useState('overview');

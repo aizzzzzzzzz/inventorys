@@ -4,12 +4,15 @@ use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\FoodCategoryController;
 use App\Http\Controllers\Admin\FoodItemController;
 use App\Http\Controllers\Admin\InventoryController;
-use App\Http\Controllers\Admin\InventoryReportController;
+use App\Http\Controllers\Admin\RoleController;
 use App\Http\Controllers\Admin\PurchaseOrderController;
-use App\Http\Controllers\Admin\ReportsController;
+use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\PosController;
 use App\Http\Controllers\Admin\KitchenController;
-use App\Http\Controllers\Admin\SupplierController;
+use App\Http\Controllers\Admin\KitchenItemController;
+use App\Http\Controllers\Admin\KitchenOrderController; // Add this import
+use App\Http\Controllers\Admin\RestoOrderController;
+use App\Http\Controllers\Cashier\DashboardController as CashierDashboardController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -19,11 +22,13 @@ Route::get('/', function () {
     if (Auth::check()) {
         $user = Auth::user();
         $roleRedirects = [
-            'admin' => '/admin/dashboard',
-            'resto_admin' => '/cashier/pos',
-            'resto' => '/cashier/pos',
-            'kitchen' => '/admin/kitchen',
-            'customer' => '/menu',
+            'admin'         => '/admin/dashboard',
+            'manager'       => '/admin/dashboard',
+            'cashier'       => '/cashier/dashboard',
+            'resto'         => '/cashier/dashboard', // legacy
+            'kitchen'       => '/admin/kitchen',
+            'kitchen_resto' => '/admin/kitchen',
+            'customer'      => '/menu',
         ];
         return redirect($roleRedirects[$user->role] ?? '/admin/dashboard');
     }
@@ -36,8 +41,19 @@ Route::get('/', function () {
 // Auth routes (handled by Breeze)
 require __DIR__.'/auth.php';
 
+// Kitchen shortcuts for account-specific redirects
+Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager'])->prefix('kitchen')->group(function () {
+    Route::get('/', function () {
+        return redirect()->route('admin.kitchen.index');
+    })->name('kitchen.index');
+
+    Route::get('/dashboard', function () {
+        return redirect()->route('admin.kitchen.index');
+    })->name('kitchen.dashboard');
+});
+
 // Admin routes
-Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->name('admin.')->group(function () {
     // ==================== DASHBOARD ROUTES ====================
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/transactions', [DashboardController::class, 'transactions'])->name('transactions');
@@ -50,35 +66,17 @@ Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('ad
     Route::post('/orders/{order}/ready', [PosController::class, 'markAsReady'])->name('orders.ready');
     Route::post('/orders/{order}/preparing', [PosController::class, 'markAsPreparing'])->name('orders.preparing');
     Route::post('/orders/{order}/complete', [PosController::class, 'complete'])->name('orders.complete');
+    Route::post('/orders/{order}/cancel', [PosController::class, 'cancel'])->name('orders.cancel');
     
     // POS Real-time routes
     Route::get('/pos/menu-updates', [PosController::class, 'getMenuUpdates'])->name('pos.menu-updates');
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('pos.order-updates');
     Route::get('/pos/menu-data', [PosController::class, 'getMenuData'])->name('pos.menu-data');
     Route::get('/pos/order-data', [PosController::class, 'getOrderData'])->name('pos.order-data');
-    
-    // ==================== FOODS MANAGEMENT ====================
-    // Page route (renders the React page)
-    Route::get('/foods', [FoodCategoryController::class, 'index'])->name('foods.index');
-    
-    // Food Categories API Routes (JSON)
-    Route::get('/food-categories', [FoodCategoryController::class, 'apiIndex'])->name('food-categories.index');
-    Route::post('/food-categories', [FoodCategoryController::class, 'store'])->name('food-categories.store');
-    Route::put('/food-categories/{category}', [FoodCategoryController::class, 'update'])->name('food-categories.update');
-    Route::delete('/food-categories/{category}', [FoodCategoryController::class, 'destroy'])->name('food-categories.destroy');
-    Route::post('/food-categories/{category}/toggle-status', [FoodCategoryController::class, 'toggleStatus'])->name('food-categories.toggle-status');
-    Route::post('/food-categories/update-order', [FoodCategoryController::class, 'updateOrder'])->name('food-categories.update-order');
 
-    // Food Items API Routes
-    Route::get('/food-items', [FoodItemController::class, 'index'])->name('food-items.index');
-    Route::post('/food-items', [FoodItemController::class, 'store'])->name('food-items.store');
-    Route::put('/food-items/{item}', [FoodItemController::class, 'update'])->name('food-items.update');
-    Route::delete('/food-items/{item}', [FoodItemController::class, 'destroy'])->name('food-items.destroy');
-    Route::post('/food-items/{item}/toggle-status', [FoodItemController::class, 'toggleStatus'])->name('food-items.toggle-status');
-    Route::post('/food-items/{item}/toggle-featured', [FoodItemController::class, 'toggleFeatured'])->name('food-items.toggle-featured');
-    Route::post('/food-items/update-order', [FoodItemController::class, 'updateOrder'])->name('food-items.update-order');
-    Route::put('/food-items/{item}/update-stock', [FoodItemController::class, 'updateStock'])->name('food-items.update-stock');
-
+    // TEMPORARY DEBUG — remove after fixing inventory issue
+    Route::get('/pos/debug-item/{id}', [PosController::class, 'debugItem'])->name('pos.debug-item');
+    
     // ==================== ITEM SIZES ROUTES ====================
     Route::get('/items/{item}/sizes', function($itemId) {
         $item = App\Models\Item::with('itemSizes.size')->find($itemId);
@@ -100,10 +98,47 @@ Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('ad
     })->name('items.sizes');
 
     // Other admin routes
-    Route::get('/reports', [ReportsController::class, 'index'])->name('reports.index');
-    Route::get('/roles', function () {
-        return Inertia::render('Admin/Roles/Index');
-    })->name('roles.index');
+    Route::get('/roles', [RoleController::class, 'index'])->name('roles.index');
+    Route::post('/roles/users', [RoleController::class, 'store'])->name('roles.users.store');
+    Route::post('/roles/users/{user}/toggle-active', [RoleController::class, 'toggleActive'])->name('roles.users.toggle-active');
+    Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');
+    Route::post('/settings', [SettingsController::class, 'update'])->name('settings.update');
+    Route::post('/settings/clear-cache', [SettingsController::class, 'clearCache'])->name('settings.clear-cache');
+    Route::post('/settings/danger/{action}', [SettingsController::class, 'dangerAction'])->name('settings.danger');
+});
+
+// Food Menu — accessible by all staff roles
+Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto'])->prefix('admin')->name('admin.')->group(function () {
+    Route::get('/foods', [FoodCategoryController::class, 'index'])->name('foods.index');
+
+    // ── Kitchen Items (drinks — managed by kitchen_resto and admin) ──────────
+    Route::get('/kitchen-items',                              [KitchenItemController::class, 'index'])->name('kitchen-items.index');
+    Route::post('/kitchen-items',                             [KitchenItemController::class, 'store'])->name('kitchen-items.store');
+    Route::put('/kitchen-items/{item}',                       [KitchenItemController::class, 'update'])->name('kitchen-items.update');
+    Route::delete('/kitchen-items/{item}',                    [KitchenItemController::class, 'destroy'])->name('kitchen-items.destroy');
+    Route::post('/kitchen-items/{item}/toggle-status',        [KitchenItemController::class, 'toggleStatus'])->name('kitchen-items.toggle-status');
+    Route::post('/kitchen-items/update-order',                [KitchenItemController::class, 'updateOrder'])->name('kitchen-items.update-order');
+
+    Route::get('/food-categories', [FoodCategoryController::class, 'apiIndex'])->name('food-categories.index');
+    Route::post('/food-categories', [FoodCategoryController::class, 'store'])->name('food-categories.store');
+    Route::put('/food-categories/{category}', [FoodCategoryController::class, 'update'])->name('food-categories.update');
+    Route::delete('/food-categories/{category}', [FoodCategoryController::class, 'destroy'])->name('food-categories.destroy');
+    Route::post('/food-categories/{category}/toggle-status', [FoodCategoryController::class, 'toggleStatus'])->name('food-categories.toggle-status');
+    Route::post('/food-categories/update-order', [FoodCategoryController::class, 'updateOrder'])->name('food-categories.update-order');
+
+    Route::get('/food-items', [FoodItemController::class, 'index'])->name('food-items.index');
+    Route::post('/food-items', [FoodItemController::class, 'store'])->name('food-items.store');
+    Route::put('/food-items/{item}', [FoodItemController::class, 'update'])->name('food-items.update');
+    Route::delete('/food-items/{item}', [FoodItemController::class, 'destroy'])->name('food-items.destroy');
+    Route::post('/food-items/{item}/toggle-status', [FoodItemController::class, 'toggleStatus'])->name('food-items.toggle-status');
+    Route::post('/food-items/{item}/toggle-featured', [FoodItemController::class, 'toggleFeatured'])->name('food-items.toggle-featured');
+    Route::post('/food-items/update-order', [FoodItemController::class, 'updateOrder'])->name('food-items.update-order');
+    Route::put('/food-items/{item}/update-stock', [FoodItemController::class, 'updateStock'])->name('food-items.update-stock');
+    Route::delete('/food-items/clear-all', [FoodItemController::class, 'clearAll'])->name('food-items.clear-all');
+});
+
+// Inventory routes for admin, manager, resto, and kitchen accounts
+Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto'])->prefix('admin')->name('admin.')->group(function () {
     Route::prefix('inventory')->name('inventory.')->group(function () {
         Route::get('/', [InventoryController::class, 'index'])->name('index');
         
@@ -123,11 +158,6 @@ Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('ad
         // Stock Management
         Route::post('/update-stock', [InventoryController::class, 'updateStock'])->name('update-stock');
         
-        // Reports
-        Route::get('/reports/usage', [InventoryReportController::class, 'usageReport'])->name('reports.usage');
-        Route::get('/reports/waste', [InventoryReportController::class, 'wasteReport'])->name('reports.waste');
-        Route::get('/reports/valuation', [InventoryReportController::class, 'valuation'])->name('reports.valuation');
-        Route::get('/reports/forecasting', [InventoryReportController::class, 'forecasting'])->name('reports.forecasting');
         
         // Purchase Orders
         Route::get('/purchase-orders', [PurchaseOrderController::class, 'index'])->name('purchase-orders');
@@ -137,28 +167,26 @@ Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('ad
         Route::post('/purchase-orders/{purchaseOrder}/receive', [PurchaseOrderController::class, 'receive'])->name('purchase-orders.receive');
         Route::delete('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'destroy'])->name('purchase-orders.destroy');
         
-        // Suppliers
-        Route::get('/suppliers', [SupplierController::class, 'index'])->name('suppliers');
-        Route::post('/suppliers', [SupplierController::class, 'store'])->name('suppliers.store');
-        Route::put('/suppliers/{supplier}', [SupplierController::class, 'update'])->name('suppliers.update');
-        Route::delete('/suppliers/{supplier}', [SupplierController::class, 'destroy'])->name('suppliers.destroy');
         
         // Alerts
         Route::get('/low-stock-alerts', [InventoryController::class, 'getLowStockAlerts'])->name('low-stock-alerts');
         
+        // Reports / Export
+        Route::get('/reports/usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'usageReport'])->name('reports.usage');
+        Route::get('/reports/export-usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportUsageCsv'])->name('reports.export-usage');
+        
         // Migration
         Route::post('/migrate-items', [InventoryController::class, 'migrateItems'])->name('migrate-items');
     });
-    Route::get('/settings', function () {
-        return Inertia::render('Admin/Settings/Index');
-    })->name('settings.index');
 });
 
 // Cashier routes
-Route::middleware(['auth', 'verified', 'role:resto,admin'])->prefix('cashier')->group(function () {
+Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->prefix('cashier')->group(function () {
     Route::get('/', function () {
-        return redirect('/cashier/pos');
-    })->name('cashier.dashboard');
+        return redirect('/cashier/dashboard');
+    });
+
+    Route::get('/dashboard', [CashierDashboardController::class, 'index'])->name('cashier.dashboard');
     
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');
@@ -166,6 +194,7 @@ Route::middleware(['auth', 'verified', 'role:resto,admin'])->prefix('cashier')->
     Route::post('/orders/{order}/ready', [PosController::class, 'markAsReady'])->name('cashier.orders.ready');
     Route::post('/orders/{order}/preparing', [PosController::class, 'markAsPreparing'])->name('cashier.orders.preparing');
     Route::post('/orders/{order}/complete', [PosController::class, 'complete'])->name('cashier.orders.complete');
+    Route::post('/orders/{order}/cancel', [PosController::class, 'cancel'])->name('cashier.orders.cancel');
     
     Route::get('/pos/menu-updates', [PosController::class, 'getMenuUpdates'])->name('cashier.pos.menu-updates');
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('cashier.pos.order-updates');
@@ -175,24 +204,47 @@ Route::middleware(['auth', 'verified', 'role:resto,admin'])->prefix('cashier')->
 
 // ==================== KITCHEN ROUTES ====================
 // Kitchen staff and administrators can access the kitchen display
-Route::middleware(['auth', 'verified', 'role:kitchen,admin'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager'])->prefix('admin')->name('admin.')->group(function () {
     Route::prefix('kitchen')->name('kitchen.')->group(function () {
-        // Main kitchen display
-        Route::get('/', [KitchenController::class, 'index'])->name('index');
+        // Main kitchen display - NOW USING THE CORRECT CONTROLLER
+        Route::get('/', [KitchenOrderController::class, 'index'])->name('index');
         
         // Polling and real-time
-        Route::get('/poll', [KitchenController::class, 'poll'])->name('poll');
-        Route::get('/check-new', [KitchenController::class, 'checkNewOrders'])->name('check-new');
-        Route::get('/test-alarm', [KitchenController::class, 'testAlarm'])->name('test-alarm');
-        
-        // Order status updates
-        Route::put('/order/{sale}/status', [KitchenController::class, 'updateStatus'])->name('update-status');
-        Route::put('/item/{saleItem}/status', [KitchenController::class, 'updateItemStatus'])->name('update-item-status');
+        Route::get('/check-new', [KitchenOrderController::class, 'checkNewOrders'])->name('check-new');
         
         // Kitchen actions
-        Route::post('/orders/{order}/start', [KitchenController::class, 'startPreparing'])->name('start');
-        Route::post('/orders/{order}/ready', [KitchenController::class, 'markReady'])->name('ready');
-        Route::post('/orders/{order}/complete', [KitchenController::class, 'markComplete'])->name('complete');
+        Route::post('/orders/{order}/start', [KitchenOrderController::class, 'startPreparing'])->name('start');
+        Route::post('/orders/{order}/ready', [KitchenOrderController::class, 'markReady'])->name('ready');
+    });
+});
+
+// Keep the original kitchen controller routes for API/management (renamed to avoid conflict)
+Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto'])->prefix('admin')->name('admin.')->group(function () {
+    Route::prefix('kitchen-management')->name('kitchen-management.')->group(function () {
+        // Kitchen items management (CRUD)
+        Route::get('/items', [KitchenController::class, 'index'])->name('items');
+        Route::post('/items', [KitchenController::class, 'store'])->name('items.store');
+        Route::put('/items/{item}', [KitchenController::class, 'update'])->name('items.update');
+        Route::delete('/items/{item}', [KitchenController::class, 'destroy'])->name('items.destroy');
+        Route::post('/items/{item}/toggle-status', [KitchenController::class, 'toggleStatus'])->name('items.toggle-status');
+        Route::post('/items/update-order', [KitchenController::class, 'updateOrder'])->name('items.update-order');
+    });
+});
+
+// ==================== RESTO ORDER MONITOR ROUTES ====================
+// Resto staff, cashier, and administrators can access the resto order monitor (Clean Kitchen)
+Route::middleware(['auth', 'verified', 'role:resto,cashier,kitchen_resto,admin,manager'])->prefix('admin')->name('admin.')->group(function () {
+    Route::prefix('resto')->name('resto.')->group(function () {
+        // Main resto order monitor
+        Route::get('/', [RestoOrderController::class, 'index'])->name('index');
+        
+        // Polling for new orders
+        Route::get('/check-new', [RestoOrderController::class, 'checkNewOrders'])->name('check-new');
+        
+        // Order status updates
+        Route::post('/orders/{order}/start', [RestoOrderController::class, 'startPreparing'])->name('start');
+        Route::post('/orders/{order}/ready', [RestoOrderController::class, 'markReady'])->name('ready');
+        Route::post('/orders/{order}/complete', [RestoOrderController::class, 'complete'])->name('complete');
     });
 });
 
@@ -202,6 +254,11 @@ Route::middleware(['auth', 'verified', 'role:customer'])->group(function () {
         return Inertia::render('Customer/Menu');
     });
 });
+
+// Session keep-alive — POS and Kitchen ping this every 5 min to prevent auto-logout
+Route::middleware(['auth'])->post('/keep-alive', function () {
+    return response()->json(['alive' => true]);
+})->name('keep-alive');
 
 // Add a GET logout route for convenience (optional)
 Route::get('/logout', function () {
