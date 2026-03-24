@@ -61,6 +61,30 @@ class InventoryController extends Controller
     }
 
     /**
+     * Lightweight stats endpoint used by the Inventory page refresh cycle.
+     */
+    public function getStats(Request $request)
+    {
+        $poolCode = $this->resolvePoolFromRequest($request);
+        $ingredients = $this->serializedIngredients($poolCode, false);
+
+        $stats = [
+            'total_ingredients' => count($ingredients),
+            'total_items_with_recipe' => Item::has('ingredients')->count(),
+            'items_needing_recipe' => Item::whereDoesntHave('ingredients')->count(),
+            'low_stock_ingredients' => collect($ingredients)
+                ->filter(fn ($ing) => (float) $ing['quantity'] <= (float) $ing['min_stock'])
+                ->count(),
+        ];
+
+        return response()->json([
+            'success' => true,
+            'pool' => $poolCode,
+            'stats' => $stats,
+        ]);
+    }
+
+    /**
      * Get items with their recipes (API)
      */
     public function getItemsWithRecipes(Request $request)

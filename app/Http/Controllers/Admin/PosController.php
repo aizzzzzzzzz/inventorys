@@ -199,6 +199,45 @@ class PosController extends Controller
     }
 
     /**
+     * Debug endpoint for inspecting a menu item's computed inventory state.
+     * Kept intentionally lightweight and admin-only via route middleware.
+     */
+    public function debugItem(int $id)
+    {
+        $item = Item::with(['category', 'ingredients.stocks.pool'])->find($id);
+        if (!$item) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Item not found',
+            ], 404);
+        }
+
+        $poolCode = $this->resolveItemPoolCode($item, $item->category);
+        $snapshot = $this->buildInventorySnapshot($item, $poolCode);
+
+        return response()->json([
+            'success' => true,
+            'item' => [
+                'id' => (int) $item->id,
+                'name' => (string) $item->name,
+                'menu_visibility' => $item->menu_visibility,
+                'pool_code' => $poolCode,
+                'inventory' => $snapshot,
+            ],
+            'ingredients' => $item->ingredients->map(function ($ingredient) use ($poolCode) {
+                return [
+                    'id' => (int) $ingredient->id,
+                    'name' => (string) $ingredient->name,
+                    'unit' => (string) ($ingredient->unit ?? ''),
+                    'pivot_quantity_required' => (float) ($ingredient->pivot->quantity_required ?? 0),
+                    'pivot_unit' => $ingredient->pivot->unit,
+                    'available_in_pool' => $this->availableIngredientQuantityForPool($ingredient, $poolCode),
+                ];
+            })->values(),
+        ]);
+    }
+
+    /**
      * Get kitchen categories with items for POS display
      */
     private function getPosKitchenCategories()
@@ -844,11 +883,6 @@ class PosController extends Controller
 
     public function store(Request $request)
     {
-        // Log the raw request first
-        Log::info('========== POS ORDER CREATION STARTED ==========');
-        Log::info('All request data:', $request->all());
-        Log::info('room_number from request:', ['room_number' => $request->room_number]);
-        
         try {
             $isPersonal = (bool) $request->input('is_personal', false);
 
@@ -897,9 +931,12 @@ class PosController extends Controller
                 'payment_method_id' => $isPersonal ? 'required|integer' : $paymentMethodRule,
             ]);
 
-            Log::info('========== AFTER VALIDATION ==========');
-            Log::info('validated room_number:', ['room_number' => $validated['room_number'] ?? null]);
-            Log::info('All validated data:', $validated);
+            Log::info('POS order creation started', [
+                'user_id' => Auth::id(),
+                'order_type' => $validated['order_type'] ?? null,
+                'item_lines' => count($validated['items'] ?? []),
+                'is_personal' => $isPersonal,
+            ]);
 
             DB::beginTransaction();
 
@@ -1165,7 +1202,6 @@ class PosController extends Controller
             
             Log::error('========== ORDER FAILED ==========');
             Log::error('Error: ' . $e->getMessage());
-            Log::error('Trace: ' . $e->getTraceAsString());
             
             return redirect()->route('admin.pos.index')->with([
                 'error' => '❌ Failed to place order: ' . $e->getMessage()

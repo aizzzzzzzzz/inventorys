@@ -3,6 +3,7 @@ import { Link, usePage, router } from '@inertiajs/react';
 import { 
     LayoutDashboard, 
     CreditCard, 
+    BarChart3,
     ChefHat, 
     Utensils, 
     Users,
@@ -75,6 +76,7 @@ export default function AdminLayout({ children, auth }) {
         { href: '/cashier/pos', icon: CreditCard, text: 'POS', active: isActivePath('/cashier/pos') },
         { href: '/admin/kitchen', icon: ChefHat, text: 'Kitchen', active: isActivePath('/admin/kitchen') },
         { href: '/admin/foods', icon: Utensils, text: 'Food Menu', active: isActivePath('/admin/foods') },
+        { href: '/admin/reports', icon: BarChart3, text: 'Reports', active: isActivePath('/admin/reports') },
         { href: '/admin/roles', icon: Users, text: 'Roles', active: isActivePath('/admin/roles') },
         { href: '/admin/inventory', icon: Package, text: 'Inventory', active: isActivePath('/admin/inventory') },
         { href: '/admin/settings', icon: Settings, text: 'Settings', active: isActivePath('/admin/settings') },
@@ -87,6 +89,7 @@ export default function AdminLayout({ children, auth }) {
             item.href === '/admin/dashboard' ||
             item.href === '/cashier/pos' ||
             item.href === '/admin/foods' ||
+            item.href === '/admin/reports' ||
             item.href === '/admin/inventory' ||
             item.href === '/admin/roles'
         ),

@@ -43,39 +43,8 @@ class AuthenticatedSessionController extends Controller
             'is_active' => true,
         ])->save();
         
-        // DEBUG: Add logging to see what's happening
-        \Log::info('=== LOGIN SUCCESS ===', [
-            'user_id' => $user->id,
-            'email' => $user->email,
-            'role' => $user->role,
-            'isAdmin' => $user->isAdmin(),
-            'isResto' => $user->isResto(),
-            'isKitchen' => $user->isKitchen(),
-        ]);
-        
-        // SIMPLE REDIRECT - Debug version
-        if ($user->role === 'admin' || $user->role === 'manager') {
-            \Log::info('Redirecting to manager dashboard');
-            return redirect()->route('admin.dashboard');
-        }
-        
-        if ($user->role === 'resto' || $user->role === 'cashier') {
-            \Log::info('Redirecting to cashier dashboard');
-            return redirect('/cashier/dashboard');
-        }
-        
-        if ($user->role === 'kitchen') {
-            \Log::info('Redirecting to kitchen');
-            return redirect()->route('admin.kitchen.index');
-        }
-        
-        if ($user->role === 'customer') {
-            \Log::info('Redirecting to menu');
-            return redirect('/menu');
-        }
-        
-        \Log::warning('Unknown role, defaulting to admin dashboard', ['role' => $user->role]);
-        return redirect()->route('admin.dashboard');
+        \Log::info('Login success', ['user_id' => $user->id, 'role' => $user->role]);
+        return redirect()->route('dashboard');
     }
 
     /**

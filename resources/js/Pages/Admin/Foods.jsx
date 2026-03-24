@@ -177,6 +177,10 @@ export default function Foods({
         if (isRestoRole) return !cat.is_kitchen_category;
         return true; // admin/manager sees all
     });
+    const categoryById = roleFilteredCategories.reduce((acc, cat) => {
+        acc[cat.id] = cat;
+        return acc;
+    }, {});
 
     const roleFilteredItems = items.filter(item => {
         if (isKitchenRole) return item.menu_visibility === 'kitchen';
@@ -191,8 +195,13 @@ export default function Foods({
             (item.category_name && item.category_name.toLowerCase().includes(searchTerm.toLowerCase()));
         
         const matchesCategory = !filterCategory || item.category_id == filterCategory;
-        
-        return matchesSearch && matchesCategory;
+        const category = categoryById[item.category_id];
+        const isSubcategoryItem = Boolean(category?.parent_id);
+        const matchesCategoryType = !filterCategoryType
+            || (filterCategoryType === 'main' && !isSubcategoryItem)
+            || (filterCategoryType === 'sub' && isSubcategoryItem);
+
+        return matchesSearch && matchesCategory && matchesCategoryType;
     }).sort((a, b) => {
         switch(sortBy) {
             case 'name':
@@ -221,6 +230,8 @@ export default function Foods({
         (currentPage - 1) * itemsPerPage,
         currentPage * itemsPerPage
     );
+    const filteredAvailableCount = filteredItems.filter(item => item.is_available).length;
+    const filteredUnavailableCount = filteredItems.length - filteredAvailableCount;
     
     // Pagination calculations for main categories
     const totalCategoryPages = Math.ceil(filteredMainCategories.length / categoriesPerPage);
@@ -233,6 +244,13 @@ export default function Foods({
     useEffect(() => {
         setCurrentPage(1);
     }, [searchTerm, filterCategory, filterCategoryType, sortBy]);
+
+    const clearItemFilters = () => {
+        setSearchTerm('');
+        setFilterCategory('');
+        setFilterCategoryType('');
+        setSortBy('name');
+    };
 
     // Show notification
     const showNotification = (message, type = 'success') => {
@@ -1469,8 +1487,8 @@ export default function Foods({
                 {/* Items Tab */}
                 {currentTab === 'items' && (
                     <div className="bg-white rounded-xl shadow-lg border border-gray-200 overflow-hidden">
-                        <div className="px-6 py-4 border-b border-gray-200 bg-gradient-to-r from-gray-50 to-white">
-                            <div className="flex justify-between items-center mb-4">
+                        <div className="px-6 py-4 border-b border-gray-200 bg-gray-50/60">
+                            <div className="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-3 mb-4">
                                 <div>
                                     <h2 className="text-lg font-semibold text-gray-900 flex items-center">
                                         <Utensils className="h-5 w-5 mr-2 text-emerald-600" />
@@ -1478,22 +1496,27 @@ export default function Foods({
                                     </h2>
                                     <p className="text-sm text-gray-500 mt-1">Manage all your food and beverage items</p>
                                 </div>
-{categories.length > 0 && (
-                                    <button
-                                        onClick={() => {
-                                            setSelectedItem(null);
-                                            setShowItemForm(true);
-                                        }}
-                                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors text-sm font-medium flex items-center"
-                                    >
-                                        <Plus className="h-4 w-4 mr-2" />
-                                        Add Item
-                                    </button>
-                                )}
+                                <div className="flex items-center gap-2">
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-200 text-gray-700">
+                                        {filteredItems.length} result{filteredItems.length !== 1 ? 's' : ''}
+                                    </span>
+                                    {categories.length > 0 && (
+                                        <button
+                                            onClick={() => {
+                                                setSelectedItem(null);
+                                                setShowItemForm(true);
+                                            }}
+                                            className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors text-sm font-medium flex items-center"
+                                        >
+                                            <Plus className="h-4 w-4 mr-2" />
+                                            Add Item
+                                        </button>
+                                    )}
+                                </div>
                             </div>
-                            
+
                             {/* Filters */}
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
                                 <div>
                                     <label className="text-sm font-medium text-gray-700 mb-1 block">Search</label>
                                     <div className="relative">
@@ -1507,7 +1530,7 @@ export default function Foods({
                                         />
                                     </div>
                                 </div>
-                                
+
                                 <div>
                                     <label className="text-sm font-medium text-gray-700 mb-1 block">Category</label>
                                     <select
@@ -1516,14 +1539,14 @@ export default function Foods({
                                         className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
                                     >
                                         <option value="">All Categories</option>
-                                        {categories.map(category => (
+                                        {roleFilteredCategories.map(category => (
                                             <option key={category.id} value={category.id}>
                                                 {category.name}
                                             </option>
                                         ))}
                                     </select>
                                 </div>
-                                
+
                                 <div>
                                     <label className="text-sm font-medium text-gray-700 mb-1 block">Category Type</label>
                                     <select
@@ -1536,7 +1559,7 @@ export default function Foods({
                                         <option value="sub">Subcategories</option>
                                     </select>
                                 </div>
-                                
+
                                 <div>
                                     <label className="text-sm font-medium text-gray-700 mb-1 block">Sort By</label>
                                     <select
@@ -1550,6 +1573,23 @@ export default function Foods({
                                         <option value="category">Category</option>
                                     </select>
                                 </div>
+                            </div>
+
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 font-medium">
+                                        Available: {filteredAvailableCount}
+                                    </span>
+                                    <span className="px-2 py-1 rounded-full bg-rose-100 text-rose-700 font-medium">
+                                        Unavailable: {filteredUnavailableCount}
+                                    </span>
+                                </div>
+                                <button
+                                    onClick={clearItemFilters}
+                                    className="px-3 py-1.5 text-sm bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors"
+                                >
+                                    Reset Filters
+                                </button>
                             </div>
                         </div>
                         

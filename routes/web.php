@@ -5,15 +5,17 @@ use App\Http\Controllers\Admin\FoodCategoryController;
 use App\Http\Controllers\Admin\FoodItemController;
 use App\Http\Controllers\Admin\InventoryController;
 use App\Http\Controllers\Admin\RoleController;
-use App\Http\Controllers\Admin\PurchaseOrderController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\PosController;
 use App\Http\Controllers\Admin\KitchenController;
 use App\Http\Controllers\Admin\KitchenItemController;
+use App\Http\Controllers\Admin\KitchenCategoryController;
 use App\Http\Controllers\Admin\KitchenOrderController;
 use App\Http\Controllers\Admin\RestoOrderController;
 use App\Http\Controllers\Admin\CashSessionController;
+use App\Http\Controllers\Admin\ReportsController;
 use App\Http\Controllers\Cashier\DashboardController as CashierDashboardController;
+use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -41,6 +43,28 @@ Route::get('/', function () {
 
 // Auth routes (handled by Breeze)
 require __DIR__.'/auth.php';
+
+// Generic dashboard/profile routes expected by Laravel auth flows/tests
+Route::middleware(['auth', 'verified'])->group(function () {
+    Route::get('/dashboard', function () {
+        $user = Auth::user();
+        $roleRedirects = [
+            'admin'         => '/admin/dashboard',
+            'manager'       => '/admin/dashboard',
+            'cashier'       => '/cashier/pos',
+            'resto'         => '/cashier/pos',
+            'kitchen'       => '/admin/kitchen',
+            'kitchen_resto' => '/admin/kitchen',
+            'customer'      => '/menu',
+        ];
+
+        return redirect($roleRedirects[$user->role] ?? '/admin/dashboard');
+    })->name('dashboard');
+
+    Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
+    Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
+    Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+});
 
 // Kitchen shortcuts for account-specific redirects
 Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager'])->prefix('kitchen')->group(function () {
@@ -99,6 +123,7 @@ Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->
     })->name('items.sizes');
 
     // Other admin routes
+    Route::get('/reports', [ReportsController::class, 'index'])->name('reports.index');
     Route::get('/roles', [RoleController::class, 'index'])->name('roles.index');
     Route::post('/roles/users', [RoleController::class, 'store'])->name('roles.users.store');
     Route::post('/roles/users/{user}/toggle-active', [RoleController::class, 'toggleActive'])->name('roles.users.toggle-active');
@@ -119,6 +144,13 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
     Route::delete('/kitchen-items/{item}',                    [KitchenItemController::class, 'destroy'])->name('kitchen-items.destroy');
     Route::post('/kitchen-items/{item}/toggle-status',        [KitchenItemController::class, 'toggleStatus'])->name('kitchen-items.toggle-status');
     Route::post('/kitchen-items/update-order',                [KitchenItemController::class, 'updateOrder'])->name('kitchen-items.update-order');
+    Route::get('/kitchen-categories',                         [KitchenCategoryController::class, 'index'])->name('kitchen-categories.index');
+    Route::get('/kitchen-categories/api',                     [KitchenCategoryController::class, 'apiIndex'])->name('kitchen-categories.api-index');
+    Route::post('/kitchen-categories',                        [KitchenCategoryController::class, 'store'])->name('kitchen-categories.store');
+    Route::put('/kitchen-categories/{category}',              [KitchenCategoryController::class, 'update'])->name('kitchen-categories.update');
+    Route::delete('/kitchen-categories/{category}',           [KitchenCategoryController::class, 'destroy'])->name('kitchen-categories.destroy');
+    Route::post('/kitchen-categories/{category}/toggle-status', [KitchenCategoryController::class, 'toggleStatus'])->name('kitchen-categories.toggle-status');
+    Route::post('/kitchen-categories/update-order',           [KitchenCategoryController::class, 'updateOrder'])->name('kitchen-categories.update-order');
 
     Route::get('/food-categories', [FoodCategoryController::class, 'apiIndex'])->name('food-categories.index');
     Route::post('/food-categories', [FoodCategoryController::class, 'store'])->name('food-categories.store');
@@ -145,6 +177,7 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
         
         // Ingredients API
         Route::get('/ingredients', [InventoryController::class, 'getIngredients'])->name('ingredients');
+        Route::get('/stats', [InventoryController::class, 'getStats'])->name('stats');
         Route::post('/ingredients', [InventoryController::class, 'storeIngredient'])->name('ingredients.store');
         Route::put('/ingredients/{ingredient}', [InventoryController::class, 'updateIngredient'])->name('ingredients.update');
         Route::delete('/ingredients/{ingredient}', [InventoryController::class, 'deleteIngredient'])->name('ingredients.delete');
@@ -159,23 +192,12 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
         // Stock Management
         Route::post('/update-stock', [InventoryController::class, 'updateStock'])->name('update-stock');
         
-        
-        // Purchase Orders
-        Route::get('/purchase-orders', [PurchaseOrderController::class, 'index'])->name('purchase-orders');
-        Route::post('/purchase-orders', [PurchaseOrderController::class, 'store'])->name('purchase-orders.store');
-        Route::get('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'show'])->name('purchase-orders.show');
-        Route::put('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'update'])->name('purchase-orders.update');
-        Route::post('/purchase-orders/{purchaseOrder}/receive', [PurchaseOrderController::class, 'receive'])->name('purchase-orders.receive');
-        Route::delete('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'destroy'])->name('purchase-orders.destroy');
-        
-        
         // Alerts
         Route::get('/low-stock-alerts', [InventoryController::class, 'getLowStockAlerts'])->name('low-stock-alerts');
-        
-        // Reports / Export
-        Route::get('/reports/usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'usageReport'])->name('reports.usage');
+
+        // Usage Report export (CSV)
         Route::get('/reports/export-usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportUsageCsv'])->name('reports.export-usage');
-        
+
         // Migration
         Route::post('/migrate-items', [InventoryController::class, 'migrateItems'])->name('migrate-items');
     });
@@ -270,11 +292,3 @@ Route::middleware(['auth', 'verified', 'role:customer'])->group(function () {
 Route::middleware(['auth'])->post('/keep-alive', function () {
     return response()->json(['alive' => true]);
 })->name('keep-alive');
-
-// Add a GET logout route for convenience (optional)
-Route::get('/logout', function () {
-    Auth::logout();
-    request()->session()->invalidate();
-    request()->session()->regenerateToken();
-    return redirect('/');
-});

@@ -330,7 +330,7 @@ const ViewAllModal = ({ isOpen, onClose, allTransactions = [], onViewDetails }) 
                                                             <CashierIcon className={`w-3 h-3 ${cashierConfig.textColor}`} />
                                                         </div>
                                                         <span className={`text-xs font-medium ${cashierConfig.textColor}`}>
-                                                            {transaction.cashier_name || 'Unknown'}
+                                                            {transaction.cashier_name || 'No cashier'}
                                                         </span>
                                                     </div>
                                                     {transaction.room_number && (
@@ -1221,7 +1221,7 @@ export default function Dashboard({
                                                                 <CashierIcon className={`w-3 h-3 ${cashierConfig.textColor}`} />
                                                             </div>
                                                             <span className={`text-xs font-medium ${cashierConfig.textColor}`}>
-                                                                {sale.cashier_name || 'Unknown'}
+                                                                {sale.cashier_name || 'No cashier'}
                                                             </span>
                                                         </div>
                                                         {sale.room_number && (

@@ -113,7 +113,8 @@ class DashboardController extends Controller
         
         // Recent sales with pagination (10 per page)
         $perPage = $request->get('per_page', 10);
-        $recentSalesQuery = Sale::with(['customer', 'paymentMethod'])
+        $recentSalesQuery = Sale::with(['customer', 'paymentMethod', 'user'])
+            ->withCount('saleItems')
             ->orderBy('created_at', 'desc');
         
         // Apply status filter if provided
@@ -125,7 +126,7 @@ class DashboardController extends Controller
         
         // Transform recent sales data
         $recentSalesData = $recentSales->map(function ($sale) {
-            $itemsCount = $sale->saleItems()->count();
+            $itemsCount = (int) ($sale->sale_items_count ?? 0);
             
             $customerName = 'Walk-in Customer';
             if ($sale->customer_name) {
@@ -147,6 +148,7 @@ class DashboardController extends Controller
                 'status' => $sale->status,
                 'order_type' => $sale->order_type,
                 'payment_method' => $sale->paymentMethod ? $sale->paymentMethod->name : 'Unknown',
+                'cashier_name' => optional($sale->user)->name,
                 'items_count' => $itemsCount,
                 'created_at' => $sale->created_at->toISOString(),
                 'is_hotel' => !is_null($sale->room_number) || ($sale->paymentMethod && $sale->paymentMethod->name === 'Hotel'),
@@ -305,31 +307,6 @@ class DashboardController extends Controller
      */
     public function transactions(Request $request)
     {
-        $query = Sale::with(['customer', 'paymentMethod'])
-            ->orderBy('created_at', 'desc');
-        
-        if ($request->has('status') && $request->status !== 'all') {
-            $query->where('status', $request->status);
-        }
-        
-        if ($request->has('order_type') && $request->order_type !== 'all') {
-            $query->where('order_type', $request->order_type);
-        }
-        
-        if ($request->has('from')) {
-            $query->whereDate('created_at', '>=', $request->from);
-        }
-        
-        if ($request->has('to')) {
-            $query->whereDate('created_at', '<=', $request->to);
-        }
-        
-        $perPage = $request->get('per_page', 20);
-        $transactions = $query->paginate($perPage);
-        
-        return Inertia::render('Admin/Transactions', [
-            'transactions' => $transactions,
-            'filters' => $request->all(),
-        ]);
+        return redirect()->route('admin.dashboard');
     }
 }

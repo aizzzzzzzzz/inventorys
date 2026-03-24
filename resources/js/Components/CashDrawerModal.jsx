@@ -60,6 +60,7 @@ function OpenShiftModal({ onOpen, loading }) {
 function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
     const [actual, setActual] = useState('');
     const [result, setResult] = useState(null); // { can_logout, discrepancy, expected, actual, message }
+    const [managerEmail, setManagerEmail] = useState('');
     const [managerPw, setManagerPw] = useState('');
     const [reason, setReason] = useState('');
     const [showPw, setShowPw] = useState(false);
@@ -72,8 +73,24 @@ function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
         setResult(res);
     };
 
+    const handleLogout = async () => {
+        try {
+            await fetch('/logout', {
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': csrfToken || getCsrf(),
+                    'Accept': 'application/json',
+                },
+            });
+        } catch {
+            // no-op: fallback redirect below
+        } finally {
+            window.location.href = '/';
+        }
+    };
+
     const handleOverride = async () => {
-        if (!managerPw) return;
+        if (!managerEmail || !managerPw) return;
         setOverrideLoading(true);
         setOverrideError('');
         try {
@@ -84,14 +101,19 @@ function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
                     'X-CSRF-TOKEN': csrfToken || getCsrf(),
                     'Accept': 'application/json',
                 },
-                body: JSON.stringify({ manager_password: managerPw, override_reason: reason }),
+                body: JSON.stringify({
+                    manager_email: managerEmail,
+                    manager_password: managerPw,
+                    override_reason: reason,
+                }),
             });
             const data = await response.json();
             if (data.success) {
                 // Proceed to logout
-                window.location.href = '/logout';
+                await handleLogout();
             } else {
-                setOverrideError(data.error || 'Incorrect password.');
+                const fallback = data?.errors ? Object.values(data.errors)[0]?.[0] : null;
+                setOverrideError(data.error || data.message || fallback || 'Invalid manager credentials.');
             }
         } catch {
             setOverrideError('Network error. Try again.');
@@ -180,7 +202,7 @@ function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
                                         <p className="text-green-700 text-sm font-medium">{result.message}</p>
                                     </div>
                                     <button
-                                        onClick={() => { window.location.href = '/logout'; }}
+                                        onClick={handleLogout}
                                         className="w-full py-3 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl transition-colors flex items-center justify-center gap-2"
                                     >
                                         <LogOut className="w-4 h-4" />
@@ -207,6 +229,13 @@ function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
                                             <p className="text-sm font-semibold text-orange-800 flex items-center gap-2">
                                                 <Lock className="w-4 h-4" /> Manager Password Required
                                             </p>
+                                            <input
+                                                type="email"
+                                                value={managerEmail}
+                                                onChange={e => setManagerEmail(e.target.value)}
+                                                placeholder="Manager email"
+                                                className="w-full border border-orange-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"
+                                            />
                                             <div className="relative">
                                                 <input
                                                     type={showPw ? 'text' : 'password'}
@@ -234,14 +263,14 @@ function CloseShiftModal({ session, onClose, onCancel, loading, csrfToken }) {
                                             )}
                                             <div className="flex gap-2">
                                                 <button
-                                                    onClick={() => { setOverriding(false); setManagerPw(''); setOverrideError(''); }}
+                                                    onClick={() => { setOverriding(false); setManagerEmail(''); setManagerPw(''); setOverrideError(''); }}
                                                     className="flex-1 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50"
                                                 >
                                                     Cancel
                                                 </button>
                                                 <button
                                                     onClick={handleOverride}
-                                                    disabled={!managerPw || overrideLoading}
+                                                    disabled={!managerEmail || !managerPw || overrideLoading}
                                                     className="flex-1 py-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold rounded-lg text-sm transition-colors"
                                                 >
                                                     {overrideLoading ? 'Verifying…' : 'Approve Override'}

@@ -11,7 +11,7 @@ class User extends Authenticatable
 {
     use HasFactory, Notifiable;
 
-    public const INACTIVITY_DAYS = 14;
+    public const INACTIVITY_DAYS = 5;
 
     const ROLE_ADMIN = 'admin';
     const ROLE_MANAGER = 'manager';

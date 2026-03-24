@@ -106,9 +106,15 @@ class SettingsController extends Controller
         ]);
     }
 
-    public function dangerAction(string $action)
+    public function dangerAction(Request $request, string $action)
     {
         try {
+            $request->validate([
+                'password' => ['required', 'current_password'],
+            ], [
+                'password.current_password' => 'Incorrect password.',
+            ]);
+
             switch ($action) {
                 case 'clear-orders':
                     // Delete all sale items first (FK), then sales/orders

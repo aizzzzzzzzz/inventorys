@@ -225,6 +225,7 @@ export default function SettingsPage({ auth, settings = {} }) {
     // Danger zone
     const [dangerModal, setDangerModal] = useState(null); // { action, label, desc }
     const [dangerConfirmText, setDangerConfirmText] = useState('');
+    const [dangerPassword, setDangerPassword] = useState('');
     const [dangerLoading, setDangerLoading] = useState(false);
     const [dangerResult, setDangerResult] = useState(null); // { success, message }
 
@@ -375,16 +376,27 @@ export default function SettingsPage({ auth, settings = {} }) {
             const response = await fetch(`/admin/settings/danger/${dangerModal.action}`, {
                 method: 'POST',
                 headers: {
+                    'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
                     'Accept': 'application/json',
                 },
+                body: JSON.stringify({
+                    password: dangerPassword,
+                }),
             });
             const data = await response.json();
-            setDangerResult({ success: data.success, message: data.message });
+            const fallbackMessage = data?.errors
+                ? Object.values(data.errors)[0]?.[0]
+                : null;
+            setDangerResult({
+                success: Boolean(data.success),
+                message: data.message || data.error || fallbackMessage || 'Action failed.',
+            });
             if (data.success) {
                 setTimeout(() => {
                     setDangerModal(null);
                     setDangerConfirmText('');
+                    setDangerPassword('');
                     setDangerResult(null);
                 }, 2000);
             }
@@ -732,7 +744,7 @@ export default function SettingsPage({ auth, settings = {} }) {
                                                     <p className="text-xs text-gray-500 mt-0.5">{action.desc}</p>
                                                 </div>
                                                 <button
-                                                    onClick={() => { setDangerModal(action); setDangerConfirmText(''); setDangerResult(null); }}
+                                                    onClick={() => { setDangerModal(action); setDangerConfirmText(''); setDangerPassword(''); setDangerResult(null); }}
                                                     className="flex items-center gap-2 px-3 py-1.5 bg-rose-600 text-white text-xs font-medium rounded-lg hover:bg-rose-700 transition-colors"
                                                 >
                                                     <Trash2 className="h-3.5 w-3.5" /> Delete
@@ -766,6 +778,13 @@ export default function SettingsPage({ auth, settings = {} }) {
                                             placeholder={dangerModal.confirm}
                                             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-rose-400"
                                         />
+                                        <input
+                                            type="password"
+                                            value={dangerPassword}
+                                            onChange={e => setDangerPassword(e.target.value)}
+                                            placeholder="Enter your password to continue"
+                                            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-rose-400"
+                                        />
                                         {dangerResult && (
                                             <p className={`text-sm font-medium ${dangerResult.success ? 'text-emerald-600' : 'text-rose-600'}`}>
                                                 {dangerResult.message}
@@ -773,14 +792,14 @@ export default function SettingsPage({ auth, settings = {} }) {
                                         )}
                                         <div className="flex gap-3 justify-end">
                                             <button
-                                                onClick={() => { setDangerModal(null); setDangerConfirmText(''); setDangerResult(null); }}
+                                                onClick={() => { setDangerModal(null); setDangerConfirmText(''); setDangerPassword(''); setDangerResult(null); }}
                                                 className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50"
                                             >
                                                 Cancel
                                             </button>
                                             <button
                                                 onClick={handleDangerAction}
-                                                disabled={dangerConfirmText !== dangerModal.confirm || dangerLoading}
+                                                disabled={dangerConfirmText !== dangerModal.confirm || !dangerPassword || dangerLoading}
                                                 className="flex items-center gap-2 px-4 py-2 text-sm bg-rose-600 text-white rounded-lg font-semibold hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                                             >
                                                 {dangerLoading ? (

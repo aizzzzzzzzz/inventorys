@@ -62,7 +62,9 @@ Route::middleware('auth')->group(function () {
     Route::post('logout', [AuthenticatedSessionController::class, 'destroy'])
         ->name('logout');
 
-    // Add GET logout for convenience
+    // Backward compatibility for legacy links/bookmarks hitting GET /logout.
+    // Primary/logout-safe flow remains POST.
     Route::get('logout', [AuthenticatedSessionController::class, 'destroy'])
         ->name('logout.get');
+
 });

@@ -355,14 +355,20 @@ class InventoryReportController extends Controller
     /**
      * Export ingredient usage report as CSV
      * Columns: Ingredient, Unit, Starting Stock, Used, Remaining
-     * Period: today | week | month (or custom start_date/end_date)
+     * Period: daily | today | week | month (or custom start_date/end_date)
      */
     public function exportUsageCsv(Request $request)
     {
-        $period  = $request->get('period', 'today'); // today | week | month
+        $period  = $request->get('period', 'daily'); // daily | today | week | month
         $now     = Carbon::now('Asia/Manila');
 
         switch ($period) {
+            case 'daily':
+            case 'today':
+                $startDate = $now->copy()->startOfDay();
+                $endDate   = $now->copy()->endOfDay();
+                $label     = $now->format('Y-m-d');
+                break;
             case 'week':
                 $startDate = $now->copy()->startOfWeek()->startOfDay();
                 $endDate   = $now->copy()->endOfDay();
@@ -373,7 +379,7 @@ class InventoryReportController extends Controller
                 $endDate   = $now->copy()->endOfDay();
                 $label     = $now->format('F_Y');
                 break;
-            default: // today
+            default: // fallback daily
                 $startDate = $now->copy()->startOfDay();
                 $endDate   = $now->copy()->endOfDay();
                 $label     = $now->format('Y-m-d');

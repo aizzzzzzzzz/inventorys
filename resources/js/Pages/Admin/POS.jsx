@@ -2317,11 +2317,6 @@ export default function POS({
                                             placeholder="Enter amount"
                                             className="w-full mt-1 px-3 py-2 text-lg border rounded-lg focus:ring-2 focus:ring-blue-500"
                                         />
-                                        {cashAmount && Number(cashAmount) >= modalTotals.total && (
-                                            <p className="mt-1 text-sm text-green-600 font-medium">
-                                                Change: ₱{formatPrice(Number(cashAmount) - modalTotals.total)}
-                                            </p>
-                                        )}
                                     </div>
                                 </div>
                             )}
@@ -2391,6 +2386,18 @@ export default function POS({
                                             <span className="text-xl font-bold text-blue-600">₱{formatPrice(modalTotals.total)}</span>
                                         )}
                                     </div>
+
+                                    {/* CHANGE AMOUNT - Large and RED */}
+                                    {selectedPaymentMethod?.name === 'Cash' && cashAmount && Number(cashAmount) >= modalTotals.total && (
+                                        <div className="mt-3 pt-3 border-t-2 border-red-200 bg-red-50 rounded-xl p-4">
+                                            <div className="flex justify-between items-center">
+                                                <span className="text-lg font-bold text-red-700">CHANGE</span>
+                                                <span className="text-3xl font-black text-red-600">
+                                                    ₱{formatPrice(Number(cashAmount) - modalTotals.total)}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                         </div>

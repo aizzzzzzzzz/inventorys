@@ -135,20 +135,21 @@ class CashSessionController extends Controller
     public function override(Request $request)
     {
         $request->validate([
+            'manager_email' => 'required|email',
             'manager_password' => 'required|string',
             'override_reason'  => 'nullable|string|max:500',
         ]);
 
-        // Verify manager password
+        // Verify manager credentials (email + password) for accountability
         $manager = User::whereIn('role', ['admin', 'manager'])
             ->where('is_active', true)
-            ->get()
-            ->first(fn($u) => Hash::check($request->manager_password, $u->password));
+            ->whereRaw('LOWER(email) = ?', [strtolower((string) $request->manager_email)])
+            ->first();
 
-        if (!$manager) {
+        if (!$manager || !Hash::check($request->manager_password, $manager->password)) {
             return response()->json([
                 'success' => false,
-                'error'   => 'Incorrect manager password.',
+                'error'   => 'Invalid manager credentials.',
             ], 422);
         }
 

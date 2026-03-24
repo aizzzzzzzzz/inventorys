@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Supplier;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
 
 class SupplierController extends Controller
 {
@@ -14,20 +13,7 @@ class SupplierController extends Controller
      */
     public function index(Request $request)
     {
-        $search = $request->search;
-        $suppliers = Supplier::when($search, function ($query, $search) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('contact_person', 'like', "%{$search}%")
-                  ->orWhere('email', 'like', "%{$search}%");
-            });
-        })
-        ->orderBy('name')
-        ->paginate(10);
-
-        return Inertia::render('Admin/Inventory/Suppliers', [
-            'suppliers' => $suppliers
-        ]);
+        return redirect()->route('admin.inventory.index', ['tab' => 'suppliers']);
     }
 
     /**

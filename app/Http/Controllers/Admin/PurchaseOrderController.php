@@ -8,9 +8,9 @@ use App\Models\PurchaseOrderItem;
 use App\Models\Supplier;
 use App\Models\Ingredient;
 use App\Models\IngredientStock;
+use App\Models\InventoryPool;
 use App\Models\InventoryTransaction;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -21,24 +21,7 @@ class PurchaseOrderController extends Controller
      */
     public function index(Request $request)
     {
-        $search = $request->search;
-        $status = $request->status;
-
-        $purchaseOrders = PurchaseOrder::with('supplier')
-            ->when($search, function ($query, $search) {
-                $query->where('po_number', 'like', "%{$search}%");
-            })
-            ->when($status, function ($query, $status) {
-                $query->where('status', $status);
-            })
-            ->orderBy('created_at', 'desc')
-            ->paginate(10);
-
-        return Inertia::render('Admin/Inventory/PurchaseOrders', [
-            'purchaseOrders' => $purchaseOrders,
-            'activePool' => 'all',
-            'availablePools' => ['all'],
-        ]);
+        return redirect()->route('admin.inventory.index', ['tab' => 'purchase-orders']);
     }
 
     /**
@@ -51,6 +34,7 @@ class PurchaseOrderController extends Controller
             'order_date' => 'required|date',
             'expected_delivery' => 'nullable|date',
             'notes' => 'nullable|string',
+            'inventory_pool_code' => 'nullable|string|in:combined,resto,kitchen',
             'items' => 'required|array|min:1',
             'items.*.ingredient_id' => 'required|exists:ingredients,id',
             'items.*.quantity' => 'required|numeric|min:0.01',
@@ -74,6 +58,7 @@ class PurchaseOrderController extends Controller
                 'order_date' => $validated['order_date'],
                 'expected_delivery' => $validated['expected_delivery'] ?? null,
                 'status' => 'pending',
+                'inventory_pool_code' => $validated['inventory_pool_code'] ?? 'combined',
                 'subtotal' => $subtotal,
                 'tax' => $tax,
                 'total' => $total,
@@ -146,6 +131,8 @@ class PurchaseOrderController extends Controller
         try {
             DB::beginTransaction();
 
+            $poolId = $this->resolveInventoryPoolId($purchaseOrder->inventory_pool_code ?? 'combined');
+
             $purchaseOrder->update([
                 'status' => 'received',
                 'delivery_date' => now()
@@ -161,14 +148,14 @@ class PurchaseOrderController extends Controller
                 }
 
                 $stock = IngredientStock::where('ingredient_id', $item->ingredient_id)
-                    ->where('inventory_pool_id', 1)
+                    ->where('inventory_pool_id', $poolId)
                     ->lockForUpdate()
                     ->first();
 
                 if (!$stock) {
                     $stock = IngredientStock::create([
                         'ingredient_id' => $item->ingredient_id,
-                        'inventory_pool_id' => 1,
+                        'inventory_pool_id' => $poolId,
                         'quantity' => 0,
                         'min_stock' => 0,
                         'cost_per_unit' => (float) $item->unit_cost,
@@ -183,7 +170,7 @@ class PurchaseOrderController extends Controller
 
                 InventoryTransaction::create([
                     'ingredient_id' => (int) $item->ingredient_id,
-                    'inventory_pool_id' => 1,
+                    'inventory_pool_id' => $poolId,
                     'quantity_delta' => (float) $item->quantity,
                     'reason' => 'purchase_receive',
                     'reference_type' => 'purchase_order',
@@ -236,5 +223,21 @@ class PurchaseOrderController extends Controller
         return response()->json([
             'purchaseOrders' => $purchaseOrders
         ]);
+    }
+
+    private function resolveInventoryPoolId(string $poolCode): int
+    {
+        // Combined/shared inventory writes to the physical resto pool.
+        $effectiveCode = $poolCode === 'combined' ? 'resto' : $poolCode;
+
+        $poolId = InventoryPool::where('code', $effectiveCode)->value('id');
+        if ($poolId) {
+            return (int) $poolId;
+        }
+
+        $fallback = InventoryPool::where('code', 'resto')->value('id')
+            ?? InventoryPool::query()->value('id');
+
+        return (int) ($fallback ?: 1);
     }
 }

@@ -1,5 +1,5 @@
 // resources/js/Pages/Admin/Inventory/Ingredients.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     Package,
     Plus,
@@ -8,37 +8,21 @@ import {
     Search,
     AlertTriangle,
     CheckCircle,
-    XCircle,
-    DollarSign,
-    Scale,
-    TrendingDown,
     Loader2,
     X,
     Save,
-    Filter,
-    RefreshCw,
     Download,
     Upload,
     Calculator
 } from 'lucide-react';
 import { todayPH } from '@/utils/phTime';
 
-export default function Ingredients({ ingredients: initialIngredients = [], onUpdate }) {
+export default function Ingredients({ ingredients: initialIngredients = [] }) {
     const [ingredients, setIngredients] = useState(initialIngredients);
     const [searchTerm, setSearchTerm] = useState('');
     const [showAddModal, setShowAddModal] = useState(false);
-    const [showUsageExport, setShowUsageExport] = useState(false);
-    const [exportPeriod, setExportPeriod] = useState('today');
+    const [usagePeriod, setUsagePeriod] = useState('daily');
 
-    // Close usage export dropdown on outside click
-    useEffect(() => {
-        if (!showUsageExport) return;
-        const handler = (e) => {
-            if (!e.target.closest('[data-export-dropdown]')) setShowUsageExport(false);
-        };
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
-    }, [showUsageExport]);
     const [showEditModal, setShowEditModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [showBulkModal, setShowBulkModal] = useState(false);
@@ -115,6 +99,10 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
 
     // Bulk update state
     const [bulkUpdates, setBulkUpdates] = useState([]);
+
+    useEffect(() => {
+        setIngredients(initialIngredients || []);
+    }, [initialIngredients]);
 
     // Filter ingredients
     const filteredIngredients = ingredients.filter(ing =>
@@ -310,11 +298,9 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
         a.click();
     };
 
-    // Export usage report (Starting Stock / Used / Remaining) from backend
-    // Export usage report (Starting Stock / Used / Remaining) from backend
-    const exportUsageReport = (period) => {
+    const exportUsageReport = () => {
+        const period = usagePeriod === 'daily' ? 'daily' : usagePeriod;
         window.location.href = `/admin/inventory/reports/export-usage?period=${period}`;
-        setShowUsageExport(false);
     };
 
     return (
@@ -336,106 +322,80 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
             )}
 
             {/* Header */}
-            <div className="flex justify-between items-center">
-                <div>
+            <div className="space-y-3">
+                <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
                     <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                         <Package className="h-6 w-6 text-emerald-600" />
                         Ingredient Inventory
                     </h2>
-                </div>
-                <div className="flex gap-2 items-center">
-                    {/* Usage Report Export — Starting Stock / Used / Remaining */}
-                    <div className="relative" data-export-dropdown>
+
+                    <div className="flex flex-wrap gap-2 items-center">
+                        <div className="flex items-center border border-emerald-200 bg-emerald-50 rounded-lg overflow-hidden">
+                            {[
+                                { value: 'daily', label: 'Daily' },
+                                { value: 'week', label: 'Weekly' },
+                                { value: 'month', label: 'Monthly' },
+                            ].map((option) => (
+                                <button
+                                    key={option.value}
+                                    onClick={() => setUsagePeriod(option.value)}
+                                    className={`px-3 py-2 text-sm font-medium transition-colors ${
+                                        usagePeriod === option.value
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'text-emerald-700 hover:bg-emerald-100'
+                                    }`}
+                                >
+                                    {option.label}
+                                </button>
+                            ))}
+                        </div>
+
                         <button
-                            onClick={() => setShowUsageExport(!showUsageExport)}
+                            onClick={exportUsageReport}
                             className="px-4 py-2 bg-emerald-100 text-emerald-700 rounded-lg hover:bg-emerald-200 flex items-center gap-2"
                         >
                             <Download className="h-4 w-4" />
-                            Usage Report
+                            Export Usage
                         </button>
-                        {showUsageExport && (
-                            <div className="absolute right-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg z-50 w-48 overflow-hidden">
-                                <div className="px-3 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                                    Export Period
-                                </div>
-                                {[
-                                    { value: 'today', label: 'Today' },
-                                    { value: 'week',  label: 'This Week' },
-                                    { value: 'month', label: 'This Month' },
-                                ].map(opt => (
-                                    <button
-                                        key={opt.value}
-                                        onClick={() => exportUsageReport(opt.value)}
-                                        className="w-full text-left px-4 py-2.5 text-sm text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 flex items-center gap-2"
-                                    >
-                                        <Download className="h-3.5 w-3.5" />
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
 
-                    {/* Raw ingredients list export */}
-                    <button
-                        onClick={exportIngredients}
-                        className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
-                    >
-                        <Download className="h-4 w-4" />
-                        Export List
-                    </button>
-                    <button
-                        onClick={() => setShowBulkModal(true)}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2"
-                    >
-                        <Upload className="h-4 w-4" />
-                        Bulk Update
-                    </button>
-                    <button
-                        onClick={() => setShowAddModal(true)}
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2"
-                    >
-                        <Plus className="h-4 w-4" />
-                        Add Ingredient
-                    </button>
-                </div>
-            </div>
-
-            {/* Alert Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-white rounded-xl p-6 border border-gray-200">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <p className="text-sm text-gray-500">Total Ingredients</p>
-                            <p className="text-2xl font-bold text-gray-900">{ingredients.length}</p>
-                        </div>
-                        <div className="p-3 bg-blue-100 rounded-lg">
-                            <Package className="h-6 w-6 text-blue-600" />
-                        </div>
+                        <button
+                            onClick={exportIngredients}
+                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
+                        >
+                            <Download className="h-4 w-4" />
+                            Export List
+                        </button>
+                        <button
+                            onClick={() => setShowBulkModal(true)}
+                            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2"
+                        >
+                            <Upload className="h-4 w-4" />
+                            Bulk Update
+                        </button>
+                        <button
+                            onClick={() => setShowAddModal(true)}
+                            className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2"
+                        >
+                            <Plus className="h-4 w-4" />
+                            Add Ingredient
+                        </button>
                     </div>
                 </div>
 
-                <div className="bg-white rounded-xl p-6 border border-gray-200">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <p className="text-sm text-gray-500">Low Stock Items</p>
-                            <p className="text-2xl font-bold text-amber-600">{lowStockIngredients.length}</p>
-                        </div>
-                        <div className="p-3 bg-amber-100 rounded-lg">
-                            <TrendingDown className="h-6 w-6 text-amber-600" />
-                        </div>
-                    </div>
-                </div>
+                <p className="text-xs text-gray-500">Usage export default: Daily</p>
 
-                <div className="bg-white rounded-xl p-6 border border-gray-200">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <p className="text-sm text-gray-500">Out of Stock</p>
-                            <p className="text-2xl font-bold text-red-600">{outOfStockIngredients.length}</p>
-                        </div>
-                        <div className="p-3 bg-red-100 rounded-lg">
-                            <XCircle className="h-6 w-6 text-red-600" />
-                        </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+                        <p className="text-xs text-gray-500">Total Ingredients</p>
+                        <p className="text-lg font-semibold text-gray-900">{ingredients.length}</p>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                        <p className="text-xs text-amber-700">Low Stock</p>
+                        <p className="text-lg font-semibold text-amber-700">{lowStockIngredients.length}</p>
+                    </div>
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+                        <p className="text-xs text-red-700">Out of Stock</p>
+                        <p className="text-lg font-semibold text-red-700">{outOfStockIngredients.length}</p>
                     </div>
                 </div>
             </div>
