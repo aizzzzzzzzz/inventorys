@@ -750,39 +750,68 @@ export default function FoodItemForm({
                                         <>
                                             {isDualPricing ? (
                                                 <>
-                                                    <input type="number" step="0.001" min="0.001" value={addQtySolo}
-                                                        onChange={e => { setAddQtySolo(e.target.value); setErrors({}); }}
-                                                        className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center ${errors.qty_solo ? 'border-red-400' : 'border-gray-200'}`}
-                                                        placeholder="Solo" />
-                                                    <input type="number" step="0.001" min="0.001" value={addQtyWhole}
-                                                        onChange={e => { setAddQtyWhole(e.target.value); setErrors({}); }}
-                                                        className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center ${errors.qty_whole ? 'border-red-400' : 'border-gray-200'}`}
-                                                        placeholder="Whole" />
+                                                    <div className="flex items-center gap-2 bg-blue-50 border-2 border-blue-200 rounded-xl p-3">
+                                                        <div className="flex flex-col gap-1">
+                                                            <label className="text-[10px] font-semibold text-blue-700 uppercase tracking-wide">Solo Qty</label>
+                                                            <input type="number" step="0.001" min="0.001" value={addQtySolo}
+                                                                onChange={e => { setAddQtySolo(e.target.value); setErrors({}); }}
+                                                                className={`w-24 px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition text-center font-medium ${errors.qty_solo ? 'border-red-400 bg-red-50' : 'border-blue-300 bg-white'}`}
+                                                                placeholder="0.25" />
+                                                            {errors.qty_solo && <span className="text-[10px] text-red-600">{errors.qty_solo}</span>}
+                                                        </div>
+                                                        <div className="flex flex-col gap-1">
+                                                            <label className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wide">Whole Qty</label>
+                                                            <input type="number" step="0.001" min="0.001" value={addQtyWhole}
+                                                                onChange={e => { setAddQtyWhole(e.target.value); setErrors({}); }}
+                                                                className={`w-24 px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center font-medium ${errors.qty_whole ? 'border-red-400 bg-red-50' : 'border-emerald-300 bg-white'}`}
+                                                                placeholder="0.50" />
+                                                            {errors.qty_whole && <span className="text-[10px] text-red-600">{errors.qty_whole}</span>}
+                                                        </div>
+                                                        <select value={addUnit}
+                                                            onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
+                                                            className={`px-3 py-2 h-[42px] mt-4 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-blue-300'}`}>
+                                                            {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
+                                                                <option key={o.v} value={o.v}>{o.label}</option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    
+                                                    <input type="text" value={addNotes}
+                                                        onChange={e => setAddNotes(e.target.value)}
+                                                        className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
+                                                        placeholder="Notes" />
+
+                                                    <button type="button" onClick={handleAdd}
+                                                        className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
+                                                        Add
+                                                    </button>
                                                 </>
                                             ) : (
-                                                <input type="number" step="0.001" min="0.001" value={addQty}
-                                                    onChange={e => { setAddQty(e.target.value); setErrors({}); }}
-                                                    className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center ${errors.qty ? 'border-red-400' : 'border-gray-200'}`}
-                                                    placeholder="Qty" />
+                                                <>
+                                                    <input type="number" step="0.001" min="0.001" value={addQty}
+                                                        onChange={e => { setAddQty(e.target.value); setErrors({}); }}
+                                                        className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center ${errors.qty ? 'border-red-400' : 'border-gray-200'}`}
+                                                        placeholder="Qty" />
+
+                                                    <select value={addUnit}
+                                                        onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
+                                                        className={`px-3 py-2 text-sm border rounded-xl bg-white focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-gray-200'}`}>
+                                                        {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
+                                                            <option key={o.v} value={o.v}>{o.label}</option>
+                                                        ))}
+                                                    </select>
+
+                                                    <input type="text" value={addNotes}
+                                                        onChange={e => setAddNotes(e.target.value)}
+                                                        className="w-24 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
+                                                        placeholder="Notes" />
+
+                                                    <button type="button" onClick={handleAdd}
+                                                        className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
+                                                        Add
+                                                    </button>
+                                                </>
                                             )}
-
-                                            <select value={addUnit}
-                                                onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                className={`px-3 py-2 text-sm border rounded-xl bg-white focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-gray-200'}`}>
-                                                {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
-                                                    <option key={o.v} value={o.v}>{o.label}</option>
-                                                ))}
-                                            </select>
-
-                                            <input type="text" value={addNotes}
-                                                onChange={e => setAddNotes(e.target.value)}
-                                                className="w-24 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
-                                                placeholder="Notes" />
-
-                                            <button type="button" onClick={handleAdd}
-                                                className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
-                                                Add
-                                            </button>
                                         </>
                                     )}
                                 </div>

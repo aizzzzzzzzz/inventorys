@@ -8,9 +8,20 @@ use App\Models\Sale;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 
+/**
+ * SIMPLIFIED Cash Session Controller
+ * Boss's preference: Fixed float (petty cash), just count at end of day
+ */
 class CashSessionController extends Controller
 {
+    // Your fixed float - always the same amount in the register
+    private const FIXED_FLOAT = 3000.00;
+    
+    // How much shortage/overage is acceptable before requiring manager approval
+    private const TOLERANCE = 50.00;
+
     /** GET /cashier/cash-session/current — return the open session for this user, if any */
     public function current(Request $request)
     {
@@ -25,22 +36,19 @@ class CashSessionController extends Controller
         ]);
     }
 
-    /** POST /cashier/cash-session/open — start a new shift with opening float */
+    /** POST /cashier/cash-session/open — start shift (auto-start with fixed float) */
     public function open(Request $request)
     {
-        $request->validate([
-            'opening_float' => 'required|numeric|min:0',
-        ]);
-
-        // Close any stale open sessions for this user
+        // Close any old sessions
         CashSession::where('user_id', auth()->id())
             ->where('status', 'open')
             ->update(['status' => 'closed', 'closed_at' => now()]);
 
+        // Create new session with fixed float (no user input needed)
         $session = CashSession::create([
             'user_id'        => auth()->id(),
-            'opening_float'  => $request->opening_float,
-            'expected_cash'  => $request->opening_float, // no sales yet
+            'opening_float'  => self::FIXED_FLOAT,
+            'expected_cash'  => self::FIXED_FLOAT,
             'opened_at'      => now(),
             'status'         => 'open',
         ]);
@@ -52,7 +60,7 @@ class CashSessionController extends Controller
         ]);
     }
 
-    /** POST /cashier/cash-session/close — cashier submits drawer count */
+    /** POST /cashier/cash-session/close — cashier counts total cash in drawer */
     public function close(Request $request)
     {
         $request->validate([
@@ -64,43 +72,66 @@ class CashSessionController extends Controller
             ->latest()
             ->firstOrFail();
 
-        // Recalculate expected from actual completed cash sales
+        // Get all cash sales during this session
         $cashSales = Sale::where('user_id', auth()->id())
             ->where('status', 'completed')
             ->whereHas('paymentMethod', fn($q) => $q->where('name', 'Cash'))
             ->where('created_at', '>=', $session->opened_at)
             ->sum('total_amount');
 
-        $expected = (float) $session->opening_float + (float) $cashSales;
+        // Expected = Float + Cash Sales
+        $expected = self::FIXED_FLOAT + (float) $cashSales;
         $actual   = (float) $request->actual_cash;
         $discrepancy = $actual - $expected;
+        
+        // OVERAGE (positive) = Good! Extra money, always acceptable
+        // SHORTAGE (negative) = Problem! Missing money, check tolerance
+        if ($discrepancy >= 0) {
+            // Overage - always acceptable, no approval needed
+            $withinTolerance = true;
+        } else {
+            // Shortage - check if within tolerance
+            $withinTolerance = abs($discrepancy) <= self::TOLERANCE;
+        }
 
+        // Update session (keep status as 'open' until manager override or within tolerance)
         $session->update([
             'expected_cash' => $expected,
             'actual_cash'   => $actual,
             'discrepancy'   => $discrepancy,
+            // If within tolerance OR overage, auto-close. Otherwise keep open for manager override.
+            'status'        => $withinTolerance ? 'closed' : 'open',
+            'closed_at'     => $withinTolerance ? now() : null,
         ]);
 
-        // Only block if short (negative) — any shortage requires manager override
-        // Overage of any amount is fine (extra cash is never a problem)
-        $canLogout = $discrepancy >= 0;
+        // Build friendly message
+        if ($discrepancy == 0) {
+            $message = '✅ Perfect! Drawer is balanced.';
+        } elseif ($discrepancy > 0) {
+            // Overage - always good
+            $message = "✅ Drawer has ₱" . number_format($discrepancy, 2) . " extra. Great! You may log out.";
+        } elseif ($withinTolerance) {
+            // Shortage within tolerance
+            $diff = abs($discrepancy);
+            $message = "Drawer is ₱" . number_format($diff, 2) . " short. Within tolerance (±₱" . number_format(self::TOLERANCE, 2) . "). You may log out.";
+        } else {
+            // Shortage outside tolerance - requires approval
+            $diff = abs($discrepancy);
+            $message = "⚠️ Drawer is SHORT by ₱" . number_format($diff, 2) . " (tolerance: ±₱" . number_format(self::TOLERANCE, 2) . "). Manager approval required.";
+        }
 
         return response()->json([
             'success'      => true,
             'session'      => $session->fresh(),
-            'can_logout'   => $canLogout,
+            'can_logout'   => $withinTolerance,
             'discrepancy'  => $discrepancy,
             'expected'     => $expected,
             'actual'       => $actual,
-            'message'      => $canLogout
-                ? 'Drawer balanced. You may log out.'
-                : ($discrepancy < 0
-                    ? 'Drawer is SHORT by ₱' . number_format(abs($discrepancy), 2) . '. Manager approval required.'
-                    : 'Drawer is OVER by ₱' . number_format($discrepancy, 2) . '. Manager approval required.'),
+            'message'      => $message,
         ]);
     }
 
-    /** POST /cashier/cash-session/override — manager enters password to force-close */
+    /** POST /cashier/cash-session/override — manager approves variance */
     public function override(Request $request)
     {
         $request->validate([
@@ -108,7 +139,7 @@ class CashSessionController extends Controller
             'override_reason'  => 'nullable|string|max:500',
         ]);
 
-        // Find a manager/admin to verify password against
+        // Verify manager password
         $manager = User::whereIn('role', ['admin', 'manager'])
             ->where('is_active', true)
             ->get()
@@ -121,11 +152,13 @@ class CashSessionController extends Controller
             ], 422);
         }
 
+        // Get session
         $session = CashSession::where('user_id', auth()->id())
             ->where('status', 'open')
             ->latest()
             ->firstOrFail();
 
+        // Close with override
         $session->update([
             'status'          => 'override',
             'override_by'     => $manager->id,

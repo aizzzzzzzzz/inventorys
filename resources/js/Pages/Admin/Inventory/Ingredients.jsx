@@ -582,38 +582,55 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
             {/* Add/Edit Modal */}
             {(showAddModal || showEditModal) && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
-                        <div className="p-6 border-b border-gray-200">
-                            <h3 className="text-lg font-bold text-gray-900">
+                    <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+                        {/* Header */}
+                        <div className="sticky top-0 bg-white px-6 py-4 border-b border-gray-200 flex items-center justify-between rounded-t-2xl z-10">
+                            <h3 className="text-xl font-bold text-gray-900">
                                 {showAddModal ? 'Add New Ingredient' : 'Edit Ingredient'}
                             </h3>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowAddModal(false);
+                                    setShowEditModal(false);
+                                    setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
+                                    setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
+                                    setShowCostCalc(false);
+                                }}
+                                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+                            >
+                                <X className="h-5 w-5 text-gray-500" />
+                            </button>
                         </div>
+ 
                         <form onSubmit={showAddModal ? handleAddIngredient : handleUpdateIngredient}>
-                            <div className="p-6 space-y-4">
+                            <div className="p-6 space-y-5">
+                                {/* Name */}
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                                        Name *
+                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        Name <span className="text-red-500">*</span>
                                     </label>
                                     <input
                                         type="text"
                                         value={formData.name}
                                         onChange={(e) => setFormData({...formData, name: e.target.value})}
-                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+                                        className="w-full px-4 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                                        placeholder="e.g. All-purpose flour"
                                         required
                                     />
                                 </div>
-
-                                {/* Dry/Wet Toggle + Unit in one row */}
+ 
+                                {/* Ingredient Type */}
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                                        Ingredient Type *
+                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        Ingredient Type <span className="text-red-500">*</span>
                                     </label>
-                                    <div className="flex gap-2">
-                                        <div className="flex bg-gray-100 rounded-lg p-1 flex-1">
+                                    <div className="flex gap-3">
+                                        <div className="flex bg-gray-100 rounded-xl p-1 flex-1">
                                             <button
                                                 type="button"
                                                 onClick={() => setFormData({...formData, is_dry: true, unit: 'kg'})}
-                                                className={`flex-1 py-1.5 px-3 rounded-md text-sm font-medium transition-all ${
+                                                className={`flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all ${
                                                     formData.is_dry
                                                         ? 'bg-white text-emerald-700 shadow-sm'
                                                         : 'text-gray-600 hover:text-gray-900'
@@ -624,7 +641,7 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                             <button
                                                 type="button"
                                                 onClick={() => setFormData({...formData, is_dry: false, unit: 'L'})}
-                                                className={`flex-1 py-1.5 px-3 rounded-md text-sm font-medium transition-all ${
+                                                className={`flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all ${
                                                     !formData.is_dry
                                                         ? 'bg-white text-blue-700 shadow-sm'
                                                         : 'text-gray-600 hover:text-gray-900'
@@ -636,7 +653,7 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         <select
                                             value={formData.unit}
                                             onChange={(e) => setFormData({...formData, unit: e.target.value})}
-                                            className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm font-medium min-w-[120px]"
                                             required
                                         >
                                             {getUnitOptions().map(option => (
@@ -647,86 +664,87 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         </select>
                                     </div>
                                 </div>
-
-                                {/* Purchase Entry — fills cost + stock together */}
-                                <div className="rounded-xl border border-emerald-200 bg-emerald-50 overflow-hidden">
+ 
+                                {/* Purchase Entry Calculator */}
+                                <div className="rounded-xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50 to-teal-50 overflow-hidden">
                                     <button type="button"
                                         onClick={() => setShowCostCalc(v => !v)}
-                                        className="w-full flex items-center justify-between px-4 py-2.5 text-sm font-medium text-emerald-700 hover:bg-emerald-100 transition-colors">
-                                        <span className="flex items-center gap-2"><Calculator className="h-4 w-4" /> Purchase Entry</span>
-                                        <span className="text-xs text-emerald-500">{showCostCalc ? 'Hide ▲' : 'Fill from purchase ▼'}</span>
+                                        className="w-full flex items-center justify-between px-5 py-3.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100/50 transition-colors">
+                                        <span className="flex items-center gap-2.5">
+                                            <Calculator className="h-5 w-5" /> 
+                                            <span>Purchase Entry Calculator</span>
+                                        </span>
+                                        <span className="text-xs text-emerald-600 font-medium">
+                                            {showCostCalc ? 'Hide ▲' : 'Show ▼'}
+                                        </span>
                                     </button>
                                     {showCostCalc && (() => {
                                         const result = computePurchase(costCalc, formData.unit);
                                         return (
-                                            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-emerald-200">
-                                                {/* Row 1: pack size + price per pack */}
-                                                <div className="grid grid-cols-2 gap-3">
-                                                    <div>
-                                                        <p className="text-xs text-gray-500 mb-1">Pack size</p>
-                                                        <div className="flex gap-1">
-                                                            <input type="number" min="0" step="any" placeholder="e.g. 500"
-                                                                value={costCalc.packSize}
-                                                                onChange={e => setCostCalc(p => ({...p, packSize: e.target.value}))}
-                                                                className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
-                                                            <select value={costCalc.packUnit}
-                                                                onChange={e => setCostCalc(p => ({...p, packUnit: e.target.value}))}
-                                                                className="px-2 py-1.5 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-emerald-500 text-sm">
-                                                                {['g','kg','ml','l','pcs'].map(u => <option key={u} value={u}>{u}</option>)}
-                                                            </select>
-                                                        </div>
+                                            <div className="px-5 pb-5 pt-2 space-y-4 border-t border-emerald-200 bg-white/50">
+                                                {/* Pack Size */}
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-gray-600 mb-2">Pack size</label>
+                                                    <div className="flex gap-2">
+                                                        <input type="number" min="0" step="any" placeholder="e.g. 500"
+                                                            value={costCalc.packSize}
+                                                            onChange={e => setCostCalc(p => ({...p, packSize: e.target.value}))}
+                                                            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm bg-white" />
+                                                        <select value={costCalc.packUnit}
+                                                            onChange={e => setCostCalc(p => ({...p, packUnit: e.target.value}))}
+                                                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm min-w-[80px]">
+                                                            {['g','kg','ml','l','pcs'].map(u => <option key={u} value={u}>{u}</option>)}
+                                                        </select>
                                                     </div>
                                                 </div>
-
-                                                {/* Row 2: qty bought */}
+ 
+                                                {/* Quantity Bought */}
                                                 <div>
-                                                    <p className="text-xs text-gray-500 mb-1">How many packs did you buy?</p>
+                                                    <label className="block text-xs font-semibold text-gray-600 mb-2">How many packs did you buy?</label>
                                                     <input type="number" min="0" step="any" placeholder="e.g. 3"
                                                         value={costCalc.qtyPacks}
                                                         onChange={e => setCostCalc(p => ({...p, qtyPacks: e.target.value}))}
-                                                        className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
+                                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm bg-white" />
                                                 </div>
-
-                                                {/* Min stock alert */}
+ 
+                                                {/* Min Packs Alert */}
                                                 <div>
-                                                    <p className="text-xs text-gray-500 mb-1">
-                                                        Alert when below how many packs?
-                                                        <span className="text-gray-400 ml-1">(optional)</span>
-                                                    </p>
+                                                    <label className="block text-xs font-semibold text-gray-600 mb-2">
+                                                        Alert when below how many packs? <span className="text-gray-400 font-normal">(optional)</span>
+                                                    </label>
                                                     <input type="number" min="0" step="any" placeholder="e.g. 2"
                                                         value={costCalc.minPacks}
                                                         onChange={e => setCostCalc(p => ({...p, minPacks: e.target.value}))}
-                                                        className="w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm bg-white" />
+                                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm bg-white" />
                                                 </div>
-
-
-
-
-                                                {/* Live results */}
-                                                {result && (result.stockQty) && (
-                                                    <div className="bg-white border border-emerald-300 rounded-lg p-3 space-y-1.5">
-                                                        {result.stockQty && (
-                                                            <div className="flex justify-between text-xs">
-                                                                <span className="text-gray-500">Stock to add</span>
-                                                                <span className="font-semibold text-emerald-700">{result.stockQty.toFixed(3)} {formData.unit}</span>
+ 
+                                                {/* Calculation Result */}
+                                                {result && result.stockQty !== null && (
+                                                    <div className="bg-emerald-50 border-2 border-emerald-200 rounded-xl p-4">
+                                                        <p className="text-xs font-semibold text-emerald-700 mb-2.5">Calculated Values:</p>
+                                                        <div className="grid grid-cols-2 gap-3 text-center">
+                                                            <div className="bg-white rounded-lg p-3 border border-emerald-100">
+                                                                <p className="text-xs text-gray-500 mb-1">Stock</p>
+                                                                <p className="text-base font-bold text-gray-900">{result.stockQty.toFixed(2)} {formData.unit}</p>
                                                             </div>
-                                                        )}
-                                                        {result.minStock && (
-                                                            <div className="flex justify-between text-xs">
-                                                                <span className="text-gray-500">Min stock alert</span>
-                                                                <span className="font-semibold text-amber-600">{result.minStock.toFixed(3)} {formData.unit}</span>
-                                                            </div>
-                                                        )}
+                                                            {result.minStock !== null && (
+                                                                <div className="bg-white rounded-lg p-3 border border-emerald-100">
+                                                                    <p className="text-xs text-gray-500 mb-1">Min Alert</p>
+                                                                    <p className="text-base font-bold text-gray-900">{result.minStock.toFixed(2)} {formData.unit}</p>
+                                                                </div>
+                                                            )}
+                                                        </div>
                                                         <button type="button"
                                                             onClick={() => {
-                                                                const updates = {};
-                                                                if (result.stockQty)   updates.quantity     = parseFloat(result.stockQty.toFixed(3));
-                                                                if (result.minStock)   updates.min_stock    = parseFloat(result.minStock.toFixed(3));
-                                                                setFormData(p => ({...p, ...updates}));
+                                                                setFormData(f => ({
+                                                                    ...f,
+                                                                    quantity: result.stockQty,
+                                                                    min_stock: result.minStock ?? f.min_stock
+                                                                }));
                                                                 setShowCostCalc(false);
                                                             }}
-                                                            className="w-full mt-1 px-3 py-1.5 bg-emerald-600 text-white text-xs rounded-lg hover:bg-emerald-700 font-medium">
-                                                            Apply to form
+                                                            className="w-full mt-3 px-4 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 transition-colors">
+                                                            Apply to Form
                                                         </button>
                                                     </div>
                                                 )}
@@ -734,64 +752,70 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         );
                                     })()}
                                 </div>
-
-                                {/* Applied values summary — shown when any value is non-default */}
+ 
+                                {/* Current Values Summary */}
                                 {(formData.quantity > 0 || formData.min_stock !== 1) && (
-                                    <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 grid grid-cols-2 gap-2 text-center">
-                                        <div>
-                                            <p className="text-xs text-gray-400">Stock</p>
-                                            <p className="text-sm font-semibold text-gray-800">{Number(formData.quantity).toFixed(3)} {formData.unit}</p>
-                                        </div>
-                                        <div>
-                                            <p className="text-xs text-gray-400">Min Alert</p>
-                                            <p className="text-sm font-semibold text-gray-800">{Number(formData.min_stock).toFixed(3)} {formData.unit}</p>
+                                    <div className="bg-gradient-to-br from-gray-50 to-gray-100 border border-gray-200 rounded-xl p-4">
+                                        <p className="text-xs font-semibold text-gray-600 mb-3">Current Values</p>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className="bg-white rounded-lg p-3 text-center border border-gray-200">
+                                                <p className="text-xs text-gray-500 mb-1">Stock</p>
+                                                <p className="text-lg font-bold text-gray-900">{Number(formData.quantity).toFixed(2)}</p>
+                                                <p className="text-xs text-gray-400">{formData.unit}</p>
+                                            </div>
+                                            <div className="bg-white rounded-lg p-3 text-center border border-gray-200">
+                                                <p className="text-xs text-gray-500 mb-1">Min Alert</p>
+                                                <p className="text-lg font-bold text-gray-900">{Number(formData.min_stock).toFixed(2)}</p>
+                                                <p className="text-xs text-gray-400">{formData.unit}</p>
+                                            </div>
                                         </div>
                                     </div>
                                 )}
-
-                                {/* Manual override — collapsed by default */}
+ 
+                                {/* Manual Override */}
                                 <details className="group">
-                                    <summary className="cursor-pointer text-xs text-gray-400 hover:text-gray-600 select-none list-none flex items-center gap-1">
+                                    <summary className="cursor-pointer text-sm text-gray-500 hover:text-gray-700 select-none list-none flex items-center gap-2 py-2 px-3 hover:bg-gray-50 rounded-lg transition-colors">
                                         <span className="group-open:rotate-90 transition-transform inline-block">▶</span>
-                                        Enter values manually
+                                        <span className="font-medium">Enter values manually</span>
                                     </summary>
-                                    <div className="mt-3 space-y-3">
+                                    <div className="mt-3 space-y-4 pl-1">
                                         <div>
-                                                <label className="block text-xs font-medium text-gray-600 mb-1">
-                                                    Current Stock
-                                                </label>
-                                                <input type="number" step="0.001" min="0"
-                                                    value={formData.quantity}
-                                                    onChange={(e) => setFormData({...formData, quantity: parseFloat(e.target.value) || 0})}
-                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
-                                            </div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-2">
+                                                Current Stock
+                                            </label>
+                                            <input type="number" step="0.001" min="0"
+                                                value={formData.quantity}
+                                                onChange={(e) => setFormData({...formData, quantity: parseFloat(e.target.value) || 0})}
+                                                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm" />
+                                        </div>
                                         <div className="grid grid-cols-2 gap-3">
                                             <div>
-                                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                                <label className="block text-xs font-semibold text-gray-600 mb-2">
                                                     Min Stock Alert
                                                 </label>
                                                 <input type="number" step="0.001" min="0"
                                                     value={formData.min_stock}
                                                     onChange={(e) => setFormData({...formData, min_stock: parseFloat(e.target.value) || 0})}
-                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
+                                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm" />
                                             </div>
                                             {(formData.unit === 'box' || formData.unit === 'pack') && (
                                                 <div>
-                                                    <label className="block text-xs font-medium text-gray-600 mb-1">
+                                                    <label className="block text-xs font-semibold text-gray-600 mb-2">
                                                         Pieces per Box
                                                     </label>
                                                     <input type="number" min="1" step="1" placeholder="e.g. 12"
                                                         value={formData.pieces_per_box ?? ''}
                                                         onChange={(e) => setFormData({...formData, pieces_per_box: e.target.value ? parseInt(e.target.value, 10) : null})}
-                                                        className="w-full px-3 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-sm" />
+                                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm" />
                                                 </div>
                                             )}
                                         </div>
                                     </div>
                                 </details>
                             </div>
-
-                            <div className="p-6 border-t border-gray-200 flex justify-end gap-3">
+ 
+                            {/* Footer Buttons */}
+                            <div className="sticky bottom-0 bg-gray-50 px-6 py-4 border-t border-gray-200 flex justify-end gap-3 rounded-b-2xl">
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -800,16 +824,15 @@ export default function Ingredients({ ingredients: initialIngredients = [], onUp
                                         setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
                                         setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
                                         setShowCostCalc(false);
-
                                     }}
-                                    className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"
+                                    className="px-5 py-2.5 text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 font-medium transition-colors"
                                 >
                                     Cancel
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={isLoading}
-                                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2 disabled:opacity-50"
+                                    className="px-5 py-2.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
                                 >
                                     {isLoading ? (
                                         <Loader2 className="h-4 w-4 animate-spin" />

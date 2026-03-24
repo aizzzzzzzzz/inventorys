@@ -19,18 +19,21 @@ class KitchenOrderController extends Controller
     {
         $dateFilter = $request->get('date', now()->format('Y-m-d'));
         
+        // Get current user's role to determine which kitchen they are in
+        $userRole = auth()->user()->role;
+        
         // Get orders with kitchen items
         $orders = $this->kitchenSalesQuery()
-            ->with(['saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
+            ->with(['saleItems.kitchenItem.category', 'saleItems.item', 'customer', 'paymentMethod'])
             ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
             ->whereDate('created_at', $dateFilter)
             ->orderBy('created_at', 'asc')
             ->get()
-            ->map(function($order) {
-                // Get only kitchen items
+            ->map(function($order) use ($userRole) {
+                // Get only kitchen items for THIS specific kitchen
                 $kitchenItems = [];
                 foreach ($order->saleItems as $item) {
-                    if ($this->isKitchenSaleItem($item)) {
+                    if ($this->isKitchenSaleItemForRole($item, $userRole)) {
                         $kitchenItems[] = [
                             'id' => $item->id,
                             'name' => $item->item_name,
@@ -85,17 +88,20 @@ class KitchenOrderController extends Controller
         $sinceDateTime = date('Y-m-d H:i:s', $since);
         $dateFilter = $request->get('date', now()->format('Y-m-d'));
         
+        // Get current user's role to determine which kitchen they are in
+        $userRole = auth()->user()->role;
+        
         // Get all kitchen orders for the date
         $orders = $this->kitchenSalesQuery()
-            ->with(['saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
+            ->with(['saleItems.kitchenItem.category', 'saleItems.item', 'customer', 'paymentMethod'])
             ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
             ->whereDate('created_at', $dateFilter)
             ->orderBy('created_at', 'asc')
             ->get()
-            ->map(function($order) {
+            ->map(function($order) use ($userRole) {
                 $kitchenItems = [];
                 foreach ($order->saleItems as $item) {
-                    if ($this->isKitchenSaleItem($item)) {
+                    if ($this->isKitchenSaleItemForRole($item, $userRole)) {
                         $kitchenItems[] = [
                             'id' => $item->id,
                             'name' => $item->item_name,
@@ -134,19 +140,24 @@ class KitchenOrderController extends Controller
 
     /**
      * Start preparing an order
+     * FIXED: Only updates items that belong to the current kitchen
      */
     public function startPreparing(Request $request, Sale $order)
     {
         DB::beginTransaction();
         try {
-            // Update kitchen items to preparing
+            $userRole = auth()->user()->role;
+            
+            // Update ONLY kitchen items that belong to THIS kitchen
             foreach ($order->saleItems as $item) {
-                if ($this->isKitchenSaleItem($item)) {
+                if ($this->isKitchenSaleItemForRole($item, $userRole)) {
                     $item->update(['kitchen_status' => 'preparing']);
                 }
             }
             
             DB::commit();
+            
+            Log::info("Kitchen ({$userRole}) started preparing order #{$order->id}");
             
             return response()->json([
                 'success' => true,
@@ -154,6 +165,7 @@ class KitchenOrderController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+            Log::error("Kitchen start preparing failed: " . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage()
@@ -163,18 +175,24 @@ class KitchenOrderController extends Controller
 
     /**
      * Mark order as ready
+     * FIXED: Only updates items that belong to the current kitchen
      */
     public function markReady(Request $request, Sale $order)
     {
         DB::beginTransaction();
         try {
+            $userRole = auth()->user()->role;
+            
+            // Update ONLY kitchen items that belong to THIS kitchen
             foreach ($order->saleItems as $item) {
-                if ($this->isKitchenSaleItem($item)) {
+                if ($this->isKitchenSaleItemForRole($item, $userRole)) {
                     $item->update(['kitchen_status' => 'ready']);
                 }
             }
             
             DB::commit();
+            
+            Log::info("Kitchen ({$userRole}) marked order #{$order->id} as ready");
             
             return response()->json([
                 'success' => true,
@@ -182,6 +200,7 @@ class KitchenOrderController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+            Log::error("Kitchen mark ready failed: " . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage()
@@ -206,6 +225,63 @@ class KitchenOrderController extends Controller
     private function isKitchenSaleItem(SaleItem $item): bool
     {
         return !is_null($item->kitchen_item_id) || !is_null($item->kitchen_status);
+    }
+
+    /**
+     * NEW: Check if a sale item belongs to a specific kitchen role
+     * 
+     * @param SaleItem $item The sale item to check
+     * @param string $userRole The current user's role ('kitchen' or 'kitchen_resto')
+     * @return bool True if the item belongs to this kitchen
+     */
+    private function isKitchenSaleItemForRole(SaleItem $item, string $userRole): bool
+    {
+        // First check if it's a kitchen item at all
+        if (!$this->isKitchenSaleItem($item)) {
+            return false;
+        }
+
+        // Load the kitchen item relation if it exists
+        if ($item->kitchen_item_id && !$item->relationLoaded('kitchenItem')) {
+            $item->load('kitchenItem');
+        }
+
+        // Load the regular item relation if it exists
+        if ($item->item_id && !$item->relationLoaded('item')) {
+            $item->load('item');
+        }
+
+        // Get menu_visibility from the kitchen_item or regular item
+        $menuVisibility = null;
+        
+        if ($item->kitchenItem) {
+            $menuVisibility = $item->kitchenItem->menu_visibility;
+        } elseif ($item->item) {
+            $menuVisibility = $item->item->menu_visibility;
+        }
+
+        // If menu_visibility is 'both', it appears in both kitchens
+        if ($menuVisibility === 'both') {
+            return true;
+        }
+
+        // Match the menu_visibility to the user's role
+        // 'kitchen' role sees items with menu_visibility = 'kitchen'
+        // 'kitchen_resto' role sees items with menu_visibility = 'resto'
+        if ($userRole === 'kitchen' && $menuVisibility === 'kitchen') {
+            return true;
+        }
+
+        if ($userRole === 'kitchen_resto' && $menuVisibility === 'resto') {
+            return true;
+        }
+
+        // Admin and manager can see all kitchen items
+        if (in_array($userRole, ['admin', 'manager'])) {
+            return true;
+        }
+
+        return false;
     }
 
     /**

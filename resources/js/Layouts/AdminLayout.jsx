@@ -17,11 +17,28 @@ import { nowPH, formatPHFullDate } from '@/utils/phTime';
 export default function AdminLayout({ children, auth }) {
     const [sidebarOpen, setSidebarOpen] = useState(true);
     const [isMobile, setIsMobile] = useState(false);
+    const [businessLogo, setBusinessLogo] = useState(null);
+    const [businessName, setBusinessName] = useState('CJ BREW & DINE');
+    const [businessTagline, setBusinessTagline] = useState('Restobar System');
     
     const { url, props } = usePage();
     const currentAuth = auth || props?.auth || {};
     const user = currentAuth?.user || {};
     const userRole = (user?.role || '').toLowerCase();
+    
+    // Fetch business settings for logo and name
+    useEffect(() => {
+        const settings = props?.settings || {};
+        if (settings.business_logo) {
+            setBusinessLogo(`/storage/${settings.business_logo}`);
+        }
+        if (settings.business_name) {
+            setBusinessName(settings.business_name);
+        }
+        if (settings.business_tagline) {
+            setBusinessTagline(settings.business_tagline);
+        }
+    }, [props?.settings]);
     
     useEffect(() => {
         const checkMobile = () => {
@@ -134,16 +151,22 @@ export default function AdminLayout({ children, auth }) {
                     <div className="p-6 border-b">
                         <div className="flex items-center justify-between mb-6">
                             <div className="flex items-center space-x-3">
-                                <div className="w-10 h-10 rounded-lg overflow-hidden">
-                                    <img 
-                                        src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRYUteUe3lwXg8rWMlGEClnEzLyOfZJQao43A&s" 
-                                        alt="CJ Brew & Dine"
-                                        className="w-full h-full object-cover"
-                                    />
+                                <div className="w-10 h-10 rounded-lg overflow-hidden bg-gray-100 flex items-center justify-center">
+                                    {businessLogo ? (
+                                        <img 
+                                            src={businessLogo} 
+                                            alt={businessName}
+                                            className="w-full h-full object-cover"
+                                        />
+                                    ) : (
+                                        <div className="w-full h-full bg-gradient-to-br from-yellow-400 to-yellow-600 flex items-center justify-center">
+                                            <span className="text-white font-bold text-lg">{businessName.charAt(0)}</span>
+                                        </div>
+                                    )}
                                 </div>
                                 <div>
-                                    <h1 className="font-bold text-lg text-gray-900">CJ BREW & DINE</h1>
-                                    <p className="text-xs text-gray-500">Restobar System</p>
+                                    <h1 className="font-bold text-lg text-gray-900">{businessName}</h1>
+                                    <p className="text-xs text-gray-500">{businessTagline}</p>
                                 </div>
                             </div>
                         </div>

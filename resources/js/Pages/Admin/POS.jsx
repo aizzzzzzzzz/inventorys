@@ -315,19 +315,22 @@ export default function POS({
         };
     }, []);
 
-    // Check for open cash session on mount — show open-shift modal if none
+    // Check for open cash session on mount — auto-start if none exists
     useEffect(() => {
         const role = auth?.user?.role;
         if (!['cashier', 'resto'].includes(role)) return; // only enforce for cashier roles
+        
         fetch('/cashier/cash-session/current', {
             headers: { 'Accept': 'application/json' },
         })
             .then(r => r.json())
             .then(data => {
                 if (data.session) {
+                    // Session already open
                     setCashSession(data.session);
                 } else {
-                    setCashDrawerMode('open'); // no open session — must declare float
+                    // No session - auto-start with fixed float (no modal needed)
+                    autoStartShift();
                 }
             })
             .catch(() => {}); // fail silently; don't block POS on network error
@@ -1268,6 +1271,30 @@ export default function POS({
 
     // ============ MANUAL REFRESH ============
     // ============ CASH DRAWER / SHIFT ============
+    // Auto-start shift with fixed float (no user input needed)
+    const autoStartShift = async () => {
+        try {
+            const res = await fetch('/cashier/cash-session/open', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken || getCsrf(),
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify({}), // Empty body - controller uses FIXED_FLOAT constant
+            });
+            const data = await res.json();
+            if (data.success) {
+                setCashSession(data.session);
+                console.log('✓ Shift started automatically');
+            } else {
+                console.error('Failed to auto-start shift:', data.error);
+            }
+        } catch (err) {
+            console.error('Failed to auto-start shift:', err);
+        }
+    };
+
     const handleOpenShift = async (float) => {
         setCashLoading(true);
         try {
@@ -1829,7 +1856,6 @@ export default function POS({
                                             const kitchenCat = kitchenMap[nameLower];
                                             const displayName = (restoCat || kitchenCat).name;
                                             const hasBoth = restoCat && kitchenCat;
-                                            const sourceLabel = hasBoth ? ' · Kitchen & Resto' : kitchenCat ? ' · Kitchen' : ' · Resto';
                                             // Use a composite value "r:{id}" / "k:{id}" / "b:{rid},{kid}" to filter correctly
                                             const value = hasBoth
                                                 ? `b:${restoCat.id},${kitchenCat.id}`
@@ -1839,7 +1865,7 @@ export default function POS({
                                             const itemCount = (restoCat?.items?.length || 0) + (kitchenCat?.items?.length || 0);
                                             return (
                                                 <option key={value} value={value}>
-                                                    {`${displayName} (${itemCount})${sourceLabel}`}
+                                                    {`${displayName} (${itemCount})`}
                                                 </option>
                                             );
                                         });
@@ -2464,7 +2490,14 @@ export default function POS({
                 );
             })()}
 
-            {showPriceChoiceModal && selectedDualPriceItem && (
+            {showPriceChoiceModal && selectedDualPriceItem && (() => {
+                // Check stock availability for each portion
+                const soloAvailable = getEffectiveAvailable(selectedDualPriceItem, 'solo');
+                const wholeAvailable = getEffectiveAvailable(selectedDualPriceItem, 'whole');
+                const canOrderSolo = soloAvailable === null || soloAvailable > 0;
+                const canOrderWhole = wholeAvailable === null || wholeAvailable > 0;
+
+                return (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
                     <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
                         <div className="p-6 border-b border-gray-200">
@@ -2478,31 +2511,83 @@ export default function POS({
                         </div>
                         <div className="p-6">
                             <div className="grid grid-cols-2 gap-3">
+                                {/* SOLO Button */}
                                 <button
                                     onClick={() => {
-                                        addToOrder(selectedDualPriceItem, {
-                                            portion: 'solo',
-                                            price: selectedDualPriceItem.price_solo,
-                                        });
-                                        closePriceChoiceModal();
+                                        if (canOrderSolo) {
+                                            addToOrder(selectedDualPriceItem, {
+                                                portion: 'solo',
+                                                price: selectedDualPriceItem.price_solo,
+                                            });
+                                            closePriceChoiceModal();
+                                        }
                                     }}
-                                    className="p-4 rounded-lg border-2 border-blue-200 bg-blue-50 hover:bg-blue-100 transition-colors text-left"
+                                    disabled={!canOrderSolo}
+                                    className={`p-4 rounded-lg border-2 transition-colors text-left ${
+                                        canOrderSolo
+                                            ? 'border-blue-200 bg-blue-50 hover:bg-blue-100 cursor-pointer'
+                                            : 'border-gray-200 bg-gray-100 cursor-not-allowed opacity-60'
+                                    }`}
                                 >
-                                    <p className="text-sm font-semibold text-blue-800">Solo</p>
-                                    <p className="text-xl font-bold text-blue-600 mt-1">₱{formatPrice(selectedDualPriceItem.price_solo)}</p>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <p className={`text-sm font-semibold ${canOrderSolo ? 'text-blue-800' : 'text-gray-500'}`}>
+                                            Solo
+                                        </p>
+                                        {soloAvailable !== null && (
+                                            <span className={`text-xs px-2 py-0.5 rounded-full ${
+                                                canOrderSolo ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'
+                                            }`}>
+                                                {soloAvailable} left
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className={`text-xl font-bold mt-1 ${canOrderSolo ? 'text-blue-600' : 'text-gray-400'}`}>
+                                        ₱{formatPrice(selectedDualPriceItem.price_solo)}
+                                    </p>
+                                    {!canOrderSolo && (
+                                        <p className="text-xs text-red-600 mt-1 font-medium">Out of stock</p>
+                                    )}
                                 </button>
+
+                                {/* WHOLE Button */}
                                 <button
                                     onClick={() => {
-                                        addToOrder(selectedDualPriceItem, {
-                                            portion: 'whole',
-                                            price: selectedDualPriceItem.price_whole,
-                                        });
-                                        closePriceChoiceModal();
+                                        if (canOrderWhole) {
+                                            addToOrder(selectedDualPriceItem, {
+                                                portion: 'whole',
+                                                price: selectedDualPriceItem.price_whole,
+                                            });
+                                            closePriceChoiceModal();
+                                        }
                                     }}
-                                    className="p-4 rounded-lg border-2 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 transition-colors text-left"
+                                    disabled={!canOrderWhole}
+                                    className={`p-4 rounded-lg border-2 transition-colors text-left ${
+                                        canOrderWhole
+                                            ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 cursor-pointer'
+                                            : 'border-gray-200 bg-gray-100 cursor-not-allowed opacity-60'
+                                    }`}
                                 >
-                                    <p className="text-sm font-semibold text-emerald-800">Whole</p>
-                                    <p className="text-xl font-bold text-emerald-600 mt-1">₱{formatPrice(selectedDualPriceItem.price_whole)}</p>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <p className={`text-sm font-semibold ${canOrderWhole ? 'text-emerald-800' : 'text-gray-500'}`}>
+                                            Whole
+                                        </p>
+                                        {wholeAvailable !== null && (
+                                            <span className={`text-xs px-2 py-0.5 rounded-full ${
+                                                canOrderWhole ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+                                            }`}>
+                                                {wholeAvailable} left
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className={`text-xl font-bold mt-1 ${canOrderWhole ? 'text-emerald-600' : 'text-gray-400'}`}>
+                                        ₱{formatPrice(selectedDualPriceItem.price_whole)}
+                                    </p>
+                                    {!canOrderWhole && canOrderSolo && (
+                                        <p className="text-xs text-amber-600 mt-1 font-medium">Only Solo available</p>
+                                    )}
+                                    {!canOrderWhole && !canOrderSolo && (
+                                        <p className="text-xs text-red-600 mt-1 font-medium">Out of stock</p>
+                                    )}
                                 </button>
                             </div>
                         </div>
@@ -2516,7 +2601,8 @@ export default function POS({
                         </div>
                     </div>
                 </div>
-            )}
+                );
+            })()}
 
             {/* Notes Modal */}
             {showNotesModal && (

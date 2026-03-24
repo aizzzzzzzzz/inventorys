@@ -12,6 +12,7 @@ class SettingsController extends Controller
     protected array $keys = [
         'business_name',
         'business_tagline',
+        'business_logo',
         'address',
         'phone',
         'email',
@@ -47,6 +48,7 @@ class SettingsController extends Controller
         $data = $request->validate([
             'business_name'         => 'nullable|string|max:255',
             'business_tagline'      => 'nullable|string|max:255',
+            'business_logo'         => 'nullable|image|mimes:jpeg,png,jpg,gif,svg|max:2048',
             'address'               => 'nullable|string|max:500',
             'phone'                 => 'nullable|string|max:50',
             'email'                 => 'nullable|email|max:255',
@@ -67,7 +69,25 @@ class SettingsController extends Controller
             'show_order_timer'      => 'nullable|boolean',
         ]);
 
+        $logoPath = null;
+
+        // Handle logo upload
+        if ($request->hasFile('business_logo')) {
+            $file = $request->file('business_logo');
+            
+            // Delete old logo if exists
+            $oldLogo = Setting::get('business_logo');
+            if ($oldLogo && \Storage::disk('public')->exists($oldLogo)) {
+                \Storage::disk('public')->delete($oldLogo);
+            }
+            
+            // Store new logo
+            $logoPath = $file->store('logos', 'public');
+            Setting::set('business_logo', $logoPath);
+        }
+
         foreach ($data as $key => $value) {
+            if ($key === 'business_logo') continue; // Already handled above
             Setting::set($key, $value);
         }
 
@@ -79,7 +99,11 @@ class SettingsController extends Controller
             // Non-fatal — settings still saved
         }
 
-        return response()->json(['success' => true, 'message' => 'Settings saved successfully.']);
+        return response()->json([
+            'success' => true,
+            'message' => 'Settings saved successfully.',
+            'logo_path' => $logoPath,
+        ]);
     }
 
     public function dangerAction(string $action)

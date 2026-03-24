@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Category;
+use App\Models\CashSession;
 use App\Models\IngredientStock;
 use App\Models\InventoryPool;
 use App\Models\Item;
@@ -2042,5 +2043,156 @@ class PosController extends Controller
             'pack', 'packs' => 'pack',
             default => $normalized,
         };
+    }
+
+    /**
+     * Open a new cash session/shift
+     */
+    public function openCashSession(Request $request)
+    {
+        $request->validate([
+            'opening_float' => 'required|numeric|min:0'
+        ]);
+
+        try {
+            // Check if there's already an open session for this user
+            $existingSession = CashSession::where('user_id', Auth::id())
+                ->where('status', 'open')
+                ->first();
+
+            if ($existingSession) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'You already have an open cash session. Please close it first.'
+                ], 400);
+            }
+
+            // Create new cash session
+            $session = CashSession::create([
+                'user_id' => Auth::id(),
+                'opening_float' => $request->opening_float,
+                'opened_at' => now(),
+                'status' => 'open',
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Cash session opened successfully',
+                'session' => [
+                    'id' => $session->id,
+                    'opening_float' => $session->opening_float,
+                    'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
+                    'status' => $session->status,
+                ]
+            ]);
+
+        } catch (\Exception $e) {
+            Log::error('Error opening cash session: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'error' => 'Failed to open cash session. Please try again.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Close the current cash session/shift
+     */
+    public function closeCashSession(Request $request)
+    {
+        $request->validate([
+            'closing_cash' => 'required|numeric|min:0'
+        ]);
+
+        try {
+            // Get the current open session for this user
+            $session = CashSession::where('user_id', Auth::id())
+                ->where('status', 'open')
+                ->first();
+
+            if (!$session) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'No open cash session found.'
+                ], 404);
+            }
+
+            // Calculate total sales for this session
+            $totalSales = Sale::where('user_id', Auth::id())
+                ->where('created_at', '>=', $session->opened_at)
+                ->where('status', 'completed')
+                ->sum('total_amount');
+
+            // Calculate expected cash (opening float + cash sales)
+            $cashSales = Sale::where('user_id', Auth::id())
+                ->where('created_at', '>=', $session->opened_at)
+                ->where('status', 'completed')
+                ->whereHas('paymentMethod', function($q) {
+                    $q->where('name', 'Cash');
+                })
+                ->sum('total_amount');
+
+            $expectedCash = $session->opening_float + $cashSales;
+            $variance = $request->closing_cash - $expectedCash;
+
+            // Update session
+            $session->update([
+                'closing_cash' => $request->closing_cash,
+                'total_sales' => $totalSales,
+                'expected_cash' => $expectedCash,
+                'variance' => $variance,
+                'closed_at' => now(),
+                'status' => 'closed',
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Cash session closed successfully',
+                'session' => [
+                    'id' => $session->id,
+                    'opening_float' => $session->opening_float,
+                    'closing_cash' => $session->closing_cash,
+                    'total_sales' => $totalSales,
+                    'expected_cash' => $expectedCash,
+                    'variance' => $variance,
+                    'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
+                    'closed_at' => $session->closed_at->format('Y-m-d H:i:s'),
+                ]
+            ]);
+
+        } catch (\Exception $e) {
+            Log::error('Error closing cash session: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'error' => 'Failed to close cash session. Please try again.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Get current open session for the user
+     */
+    public function getCurrentSession(Request $request)
+    {
+        $session = CashSession::where('user_id', Auth::id())
+            ->where('status', 'open')
+            ->first();
+
+        if (!$session) {
+            return response()->json([
+                'success' => true,
+                'session' => null
+            ]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'session' => [
+                'id' => $session->id,
+                'opening_float' => $session->opening_float,
+                'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
+                'status' => $session->status,
+            ]
+        ]);
     }
 }

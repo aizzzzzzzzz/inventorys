@@ -10,8 +10,9 @@ use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\PosController;
 use App\Http\Controllers\Admin\KitchenController;
 use App\Http\Controllers\Admin\KitchenItemController;
-use App\Http\Controllers\Admin\KitchenOrderController; // Add this import
+use App\Http\Controllers\Admin\KitchenOrderController;
 use App\Http\Controllers\Admin\RestoOrderController;
+use App\Http\Controllers\Admin\CashSessionController;
 use App\Http\Controllers\Cashier\DashboardController as CashierDashboardController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -24,8 +25,8 @@ Route::get('/', function () {
         $roleRedirects = [
             'admin'         => '/admin/dashboard',
             'manager'       => '/admin/dashboard',
-            'cashier'       => '/cashier/dashboard',
-            'resto'         => '/cashier/dashboard', // legacy
+            'cashier'       => '/cashier/pos',
+            'resto'         => '/cashier/pos', // legacy
             'kitchen'       => '/admin/kitchen',
             'kitchen_resto' => '/admin/kitchen',
             'customer'      => '/menu',
@@ -182,11 +183,21 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
 
 // Cashier routes
 Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->prefix('cashier')->group(function () {
+    // Redirect cashier root to POS (their main working screen)
     Route::get('/', function () {
-        return redirect('/cashier/dashboard');
+        return redirect('/cashier/pos');
     });
 
-    Route::get('/dashboard', [CashierDashboardController::class, 'index'])->name('cashier.dashboard');
+    // Fallback: redirect old dashboard route to POS
+    Route::get('/dashboard', function () {
+        return redirect('/cashier/pos');
+    })->name('cashier.dashboard');
+    
+    // Cash Session Management Routes
+    Route::get('/cash-session/current', [CashSessionController::class, 'current'])->name('cashier.cash-session.current');
+    Route::post('/cash-session/open', [CashSessionController::class, 'open'])->name('cashier.cash-session.open');
+    Route::post('/cash-session/close', [CashSessionController::class, 'close'])->name('cashier.cash-session.close');
+    Route::post('/cash-session/override', [CashSessionController::class, 'override'])->name('cashier.cash-session.override');
     
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');

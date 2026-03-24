@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Setting;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -33,6 +34,15 @@ class HandleInertiaRequests extends Middleware
             ...parent::share($request),
             'auth' => [
                 'user' => $request->user(),
+            ],
+            'flash' => [
+                'success' => fn () => $request->session()->get('success'),
+                'error' => fn () => $request->session()->get('error'),
+            ],
+            'settings' => [
+                'business_name' => Setting::get('business_name', 'CJ BREW & DINE'),
+                'business_tagline' => Setting::get('business_tagline', 'Restobar System'),
+                'business_logo' => Setting::get('business_logo'),
             ],
         ];
     }

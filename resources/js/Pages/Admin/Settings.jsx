@@ -231,6 +231,8 @@ export default function SettingsPage({ auth, settings = {} }) {
     // Business
     const [businessName, setBusinessName] = useState(settings.business_name ?? 'CJ Brew & Dine');
     const [businessTagline, setBusinessTagline] = useState(settings.business_tagline ?? 'Restobar System');
+    const [businessLogo, setBusinessLogo] = useState(settings.business_logo ?? null);
+    const [logoPreview, setLogoPreview] = useState(settings.business_logo ? `/storage/${settings.business_logo}` : null);
     const [address, setAddress] = useState(settings.address ?? '');
     const [phone, setPhone] = useState(settings.phone ?? '');
     const [email, setEmail] = useState(settings.email ?? '');
@@ -265,40 +267,49 @@ export default function SettingsPage({ auth, settings = {} }) {
         setSaving(true);
         setSaveError(null);
         try {
+            const formData = new FormData();
+            formData.append('business_name', businessName);
+            formData.append('business_tagline', businessTagline);
+            formData.append('address', address);
+            formData.append('phone', phone);
+            formData.append('email', email);
+            formData.append('tax_rate', Number(taxRate));
+            formData.append('service_charge', Number(serviceCharge));
+            formData.append('currency', currency);
+            formData.append('receipt_header', receiptHeader);
+            formData.append('receipt_footer', receiptFooter);
+            formData.append('auto_print', autoPrint ? 1 : 0);
+            formData.append('show_tax', showTax ? 1 : 0);
+            formData.append('show_service_charge', showServiceCharge ? 1 : 0);
+            formData.append('default_order_type', defaultOrderType);
+            formData.append('require_customer_name', requireCustomerName ? 1 : 0);
+            formData.append('auto_logout_minutes', Number(autoLogoutMinutes));
+            formData.append('show_item_images', showItemImages ? 1 : 0);
+            formData.append('alert_sound', alertSound ? 1 : 0);
+            formData.append('auto_ready_timer', Number(autoReadyTimer));
+            formData.append('show_order_timer', showOrderTimer ? 1 : 0);
+            
+            // Add logo file if selected
+            if (businessLogo instanceof File) {
+                formData.append('business_logo', businessLogo);
+            }
+
             const response = await fetch('/admin/settings', {
                 method: 'POST',
                 headers: {
-                    'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
                     'Accept': 'application/json',
                 },
-                body: JSON.stringify({
-                    business_name:          businessName,
-                    business_tagline:       businessTagline,
-                    address,
-                    phone,
-                    email,
-                    tax_rate:               Number(taxRate),
-                    service_charge:         Number(serviceCharge),
-                    currency,
-                    receipt_header:         receiptHeader,
-                    receipt_footer:         receiptFooter,
-                    auto_print:             autoPrint ? 1 : 0,
-                    show_tax:               showTax ? 1 : 0,
-                    show_service_charge:    showServiceCharge ? 1 : 0,
-                    default_order_type:     defaultOrderType,
-                    require_customer_name:  requireCustomerName ? 1 : 0,
-                    auto_logout_minutes:    Number(autoLogoutMinutes),
-                    show_item_images:       showItemImages ? 1 : 0,
-                    alert_sound:            alertSound ? 1 : 0,
-                    auto_ready_timer:       Number(autoReadyTimer),
-                    show_order_timer:       showOrderTimer ? 1 : 0,
-                }),
+                body: formData,
             });
             const data = await response.json();
             if (data.success) {
                 setSaved(true);
                 setTimeout(() => setSaved(false), 2500);
+                // Update logo preview with the saved path
+                if (data.logo_path) {
+                    setLogoPreview(`/storage/${data.logo_path}`);
+                }
             } else {
                 setSaveError(data.message || 'Failed to save.');
             }
@@ -456,11 +467,39 @@ export default function SettingsPage({ auth, settings = {} }) {
                                     <Field label="Logo">
                                         <div className="flex items-center gap-3">
                                             <div className="w-14 h-14 rounded-xl border border-gray-200 bg-gray-50 flex items-center justify-center overflow-hidden">
-                                                <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRYUteUe3lwXg8rWMlGEClnEzLyOfZJQao43A&s" alt="logo" className="w-full h-full object-cover" />
+                                                {logoPreview ? (
+                                                    <img src={logoPreview} alt="logo" className="w-full h-full object-cover" />
+                                                ) : (
+                                                    <div className="text-gray-400 text-xs text-center p-2">No logo</div>
+                                                )}
                                             </div>
-                                            <button className="flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">
+                                            <input
+                                                type="file"
+                                                id="logo-upload"
+                                                accept="image/*"
+                                                className="hidden"
+                                                onChange={(e) => {
+                                                    const file = e.target.files?.[0];
+                                                    if (file) {
+                                                        setBusinessLogo(file);
+                                                        setLogoPreview(URL.createObjectURL(file));
+                                                    }
+                                                }}
+                                            />
+                                            <label htmlFor="logo-upload" className="flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50 cursor-pointer">
                                                 <Upload className="h-4 w-4" /> Upload New Logo
-                                            </button>
+                                            </label>
+                                            {logoPreview && (
+                                                <button
+                                                    onClick={() => {
+                                                        setBusinessLogo(null);
+                                                        setLogoPreview(null);
+                                                    }}
+                                                    className="px-3 py-2 text-sm text-red-600 hover:text-red-700"
+                                                >
+                                                    Remove
+                                                </button>
+                                            )}
                                         </div>
                                     </Field>
                                 </Section>
