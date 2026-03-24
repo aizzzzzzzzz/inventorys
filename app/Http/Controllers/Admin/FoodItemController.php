@@ -845,10 +845,6 @@ Log::error('Failed to broadcast menu update: ' . $e->getMessage());
         }
     }
 
-    /**
-     * Expand a single pivot row with [dual:SOLO:WHOLE] notes into two rows.
-     * Used to work around Laravel sync() overwriting duplicate ingredient_id keys.
-     */
     private function expandDualIngredientRow($ing, string $poolCode): array
     {
         $notes    = $ing->pivot->notes ?? '';

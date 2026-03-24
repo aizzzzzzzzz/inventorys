@@ -7,6 +7,7 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\Item;
 use App\Models\Ingredient;
+use App\Models\IngredientStock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -82,12 +83,11 @@ class DashboardController extends Controller
         $averageOrderValue = $completedOrders > 0 ? round($totalSales / $completedOrders, 2) : 0;
         
         // Low stock items
-        $lowStockItems = Ingredient::whereColumn('quantity', '<=', 'min_stock')
+        $lowStockItems = IngredientStock::whereColumn('quantity', '<=', 'min_stock')
             ->where('quantity', '>', 0)
             ->count();
         
-        $outOfStockItems = Ingredient::whereRaw('CAST(quantity AS DECIMAL(10,3)) <= 0')
-            ->orWhereNull('quantity')
+        $outOfStockItems = IngredientStock::where('quantity', '<=', 0)
             ->count();
         
         // Weekly sales data (for chart - always last 7 days)

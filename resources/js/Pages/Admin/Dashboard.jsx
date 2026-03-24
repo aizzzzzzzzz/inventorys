@@ -3,6 +3,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import DashboardModals from '@/Components/DashboardModals';
 import Modal from '@/Components/Modal';
+import ReceiptPrint from '@/Components/ReceiptPrint';
 import {
     TrendingUp,
     TrendingDown,
@@ -435,6 +436,7 @@ export default function Dashboard({
     const [isLoadingTransaction, setIsLoadingTransaction] = useState(false);
     const [selectedChartView, setSelectedChartView] = useState('revenue');
     const [showViewAllModal, setShowViewAllModal] = useState(false);
+    const [showReceipt, setShowReceipt] = useState(false);
     
     // Local filtered transactions (no refresh needed)
     const [localTransactions, setLocalTransactions] = useState(recentSales.data || []);
@@ -672,7 +674,7 @@ export default function Dashboard({
                     
                     {/* Actions */}
                     <div className="flex justify-end gap-3">
-                        <button className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2">
+                        <button onClick={() => setShowReceipt(true)} className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2">
                             <span>🖨️</span>
                             Print Receipt
                         </button>
@@ -885,6 +887,32 @@ export default function Dashboard({
                 allTransactions={recentSales.data || []}
                 onViewDetails={fetchTransactionDetails}
             />
+            {showReceipt && selectedTransaction && (
+                <ReceiptPrint
+                    receipt={{
+                        order_number: selectedTransaction.order_number,
+                        customer_name: selectedTransaction.customer_name,
+                        cashier_name: selectedTransaction.user,
+                        payment_method: selectedTransaction.payment_method,
+                        room_number: selectedTransaction.room_number,
+                        status: selectedTransaction.status,
+                        created_at: selectedTransaction.created_at_formatted,
+                        subtotal: selectedTransaction.subtotal,
+                        discount_amount: selectedTransaction.discount_amount,
+                        tax_amount: selectedTransaction.tax_amount,
+                        total_amount: selectedTransaction.total_amount,
+                        cash_received: selectedTransaction.cash_received ?? null,
+                        change_due: selectedTransaction.change_due ?? null,
+                        items: (selectedTransaction.items || []).map(item => ({
+                            name: item.name,
+                            quantity: item.quantity,
+                            price: item.unit_price,
+                            subtotal: item.total_price,
+                        })),
+                    }}
+                    onClose={() => setShowReceipt(false)}
+                />
+            )}
             
             {/* Header */}
             <div className="mb-6">

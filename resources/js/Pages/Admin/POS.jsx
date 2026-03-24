@@ -66,7 +66,9 @@ import {
     User,
     UserCircle,
     Heart,
-    Gift
+    Gift,
+    Maximize2,
+    Minimize2
 } from 'lucide-react';
 import ReceiptPrint from '@/Components/ReceiptPrint';
 import CashDrawerModal from '@/Components/CashDrawerModal';
@@ -282,6 +284,7 @@ export default function POS({
     // Current time state for header
     const [currentTime, setCurrentTime] = useState(formatPHTime(nowPH()));
     const [currentDate, setCurrentDate] = useState(formatPHDate(nowPH()));
+    const [isFullscreen, setIsFullscreen] = useState(false);
 
     // Initialize audio
     useEffect(() => {
@@ -304,6 +307,32 @@ export default function POS({
         }, 1000);
         
         return () => clearInterval(timer);
+    }, []);
+
+    // Keep fullscreen state in sync (ESC/F11/browser controls)
+    useEffect(() => {
+        const syncFullscreenState = () => {
+            setIsFullscreen(Boolean(
+                document.fullscreenElement ||
+                document.webkitFullscreenElement ||
+                document.mozFullScreenElement ||
+                document.msFullscreenElement
+            ));
+        };
+
+        syncFullscreenState();
+
+        document.addEventListener('fullscreenchange', syncFullscreenState);
+        document.addEventListener('webkitfullscreenchange', syncFullscreenState);
+        document.addEventListener('mozfullscreenchange', syncFullscreenState);
+        document.addEventListener('MSFullscreenChange', syncFullscreenState);
+
+        return () => {
+            document.removeEventListener('fullscreenchange', syncFullscreenState);
+            document.removeEventListener('webkitfullscreenchange', syncFullscreenState);
+            document.removeEventListener('mozfullscreenchange', syncFullscreenState);
+            document.removeEventListener('MSFullscreenChange', syncFullscreenState);
+        };
     }, []);
 
     // Cleanup on unmount
@@ -1350,6 +1379,47 @@ export default function POS({
         }
     };
 
+    const toggleFullscreen = async () => {
+        const doc = document;
+        const docEl = document.documentElement;
+        const activeFullscreen = Boolean(
+            doc.fullscreenElement ||
+            doc.webkitFullscreenElement ||
+            doc.mozFullScreenElement ||
+            doc.msFullscreenElement
+        );
+
+        try {
+            if (activeFullscreen) {
+                if (doc.exitFullscreen) {
+                    await doc.exitFullscreen();
+                } else if (doc.webkitExitFullscreen) {
+                    doc.webkitExitFullscreen();
+                } else if (doc.mozCancelFullScreen) {
+                    doc.mozCancelFullScreen();
+                } else if (doc.msExitFullscreen) {
+                    doc.msExitFullscreen();
+                }
+                return;
+            }
+
+            if (docEl.requestFullscreen) {
+                await docEl.requestFullscreen();
+            } else if (docEl.webkitRequestFullscreen) {
+                docEl.webkitRequestFullscreen();
+            } else if (docEl.mozRequestFullScreen) {
+                docEl.mozRequestFullScreen();
+            } else if (docEl.msRequestFullscreen) {
+                docEl.msRequestFullscreen();
+            } else {
+                showNotification('Fullscreen is not supported on this browser', 'error');
+            }
+        } catch (error) {
+            console.error('Failed to toggle fullscreen:', error);
+            showNotification('Unable to toggle fullscreen', 'error');
+        }
+    };
+
     const refreshAllData = async () => {
         setIsLoading(true);
         try {
@@ -1649,6 +1719,15 @@ export default function POS({
                         </div>
                         <div className="flex items-center gap-3">
                             <ConnectionStatusBadge />
+
+                            <button
+                                onClick={toggleFullscreen}
+                                className="px-3 py-2 bg-indigo-100 text-indigo-700 rounded-lg font-medium hover:bg-indigo-200 flex items-center gap-2"
+                                title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                            >
+                                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                                <span className="text-sm">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
+                            </button>
                             
                             <button 
                                 onClick={refreshAllData} 
