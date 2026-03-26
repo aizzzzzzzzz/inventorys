@@ -696,7 +696,12 @@ class InventoryController extends Controller
                 'pieces_per_box' => $ingredient->pieces_per_box,
                 'pool' => $poolCode,
             ];
-        })->values()->all();
+        })
+        // Only include ingredients that have stock in this pool
+        ->filter(function ($ingredient) {
+            return $ingredient['quantity'] > 0 || $ingredient['min_stock'] > 0;
+        })
+        ->values()->all();
     }
 
     private function availableQuantityForIngredient(Ingredient $ingredient, string $poolCode): float

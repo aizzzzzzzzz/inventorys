@@ -16,8 +16,38 @@ import {
     Calculator,
     Zap,
     Users,
+    DollarSign,
 } from 'lucide-react';
 import { todayPH } from '@/utils/phTime';
+
+// Helper to get CSRF token
+const getCsrfToken = () => {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+};
+
+// Helper to refresh CSRF token
+const refreshCsrfToken = async () => {
+    try {
+        const response = await fetch('/csrf-token', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                'Accept': 'application/json',
+            },
+        });
+        if (response.ok) {
+            const data = await response.json();
+            const metaTag = document.querySelector('meta[name="csrf-token"]');
+            if (metaTag) {
+                metaTag.setAttribute('content', data.token);
+            }
+            return data.token;
+        }
+    } catch (error) {
+        console.error('Failed to refresh CSRF token:', error);
+    }
+    return null;
+};
 
 const poolLabel = (pool) => (pool === 'kitchen' ? 'Kitchen' : 'Resto');
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -143,6 +173,39 @@ export default function Ingredients({
                 }),
             });
 
+            // Handle CSRF expiration
+            if (response.status === 419) {
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    // Retry with new token
+                    const retryResponse = await fetch(withPool('/admin/inventory/update-stock'), {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': newToken,
+                            'Accept': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            ingredients: [{
+                                id: updateSelected.id,
+                                quantity: parseFloat(updateNewQty),
+                                notes: `OR: ${updateOrNumber.trim()} | Date: ${updateCountDate}${updateNotes ? ` | ${updateNotes}` : ''}`,
+                            }],
+                        }),
+                    });
+                    const data = await retryResponse.json();
+                    if (data.success) {
+                        setIngredients(data.ingredients);
+                        setShowUpdateModal(false);
+                        showNotification(`Stock updated for ${updateSelected.name}`);
+                    } else {
+                        showNotification(data.message || 'Failed to update stock', 'error');
+                    }
+                    setIsLoading(false);
+                    return;
+                }
+            }
+
             const data = await response.json();
 
             if (data.success) {
@@ -197,6 +260,41 @@ export default function Ingredients({
                     updates: updatesPayload,
                 })
             });
+            
+            // Handle CSRF expiration
+            if (response.status === 419) {
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    // Retry with new token
+                    const retryResponse = await fetch(withPool('/admin/inventory/bulk-update-stock'), {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': newToken,
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify({
+                            or_number: updateOrNumber.trim(),
+                            count_date: updateCountDate,
+                            notes: updateNotes || null,
+                            updates: updatesPayload,
+                        })
+                    });
+                    const data = await retryResponse.json();
+                    if (data.success) {
+                        setIngredients(data.ingredients);
+                        setShowUpdateModal(false);
+                        setBulkUpdates([]);
+                        setLastSavedBatchId(data.stock_count_batch_id || null);
+                        showNotification('Stock updated successfully');
+                    } else {
+                        showNotification(data.message || 'Failed to update stock', 'error');
+                    }
+                    setIsLoading(false);
+                    return;
+                }
+            }
+            
             const data = await response.json();
             if (data.success) {
                 setIngredients(data.ingredients);
@@ -333,6 +431,35 @@ export default function Ingredients({
                 },
                 body: JSON.stringify(formData)
             });
+            
+            // Handle CSRF expiration
+            if (response.status === 419) {
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    // Retry with new token
+                    const retryResponse = await fetch(withPool('/admin/inventory/ingredients'), {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': newToken,
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify(formData)
+                    });
+                    const data = await retryResponse.json();
+                    if (data.success) {
+                        setIngredients([...ingredients, data.ingredient]);
+                        setShowAddModal(false);
+                        setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
+                        showNotification('Ingredient added successfully');
+                    } else {
+                        showNotification(data.message || 'Failed to add ingredient', 'error');
+                    }
+                    setIsLoading(false);
+                    return;
+                }
+            }
+            
             const data = await response.json();
             if (data.success) {
                 setIngredients([...ingredients, data.ingredient]);
@@ -362,6 +489,36 @@ export default function Ingredients({
                 },
                 body: JSON.stringify(formData)
             });
+            
+            // Handle CSRF expiration
+            if (response.status === 419) {
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    // Retry with new token
+                    const retryResponse = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': newToken,
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify(formData)
+                    });
+                    const data = await retryResponse.json();
+                    if (data.success) {
+                        setIngredients(ingredients.map(ing =>
+                            ing.id === selectedIngredient.id ? data.ingredient : ing
+                        ));
+                        setShowEditModal(false);
+                        showNotification('Ingredient updated successfully');
+                    } else {
+                        showNotification(data.message || 'Failed to update ingredient', 'error');
+                    }
+                    setIsLoading(false);
+                    return;
+                }
+            }
+            
             const data = await response.json();
             if (data.success) {
                 setIngredients(ingredients.map(ing =>
@@ -394,6 +551,32 @@ export default function Ingredients({
                     'Accept': 'application/json'
                 }
             });
+            
+            // Handle CSRF expiration
+            if (response.status === 419) {
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    // Retry with new token
+                    const retryResponse = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
+                        method: 'DELETE',
+                        headers: {
+                            'X-CSRF-TOKEN': newToken,
+                            'Accept': 'application/json'
+                        }
+                    });
+                    const data = await retryResponse.json();
+                    if (data.success) {
+                        setIngredients(ingredients.filter(ing => ing.id !== selectedIngredient.id));
+                        setShowDeleteModal(false);
+                        showNotification('Ingredient deleted successfully');
+                    } else {
+                        showNotification(data.message || 'Failed to delete ingredient', 'error');
+                    }
+                    setIsLoading(false);
+                    return;
+                }
+            }
+            
             const data = await response.json();
             if (data.success) {
                 setIngredients(ingredients.filter(ing => ing.id !== selectedIngredient.id));
@@ -412,10 +595,12 @@ export default function Ingredients({
     // Exports
     const exportIngredients = () => {
         const csv = [
-            ['Name', 'Unit', 'Current Stock', 'Min Stock'],
+            ['Name', 'Unit', 'Current Stock', 'Cost per Unit', 'Total Value', 'Min Stock'],
             ...ingredients.map(ing => [
                 ing.name, ing.unit,
                 Number(ing.quantity).toFixed(3),
+                Number(ing.cost_per_unit || 0).toFixed(2),
+                Number((ing.quantity || 0) * (ing.cost_per_unit || 0)).toFixed(2),
                 Number(ing.min_stock).toFixed(3),
             ])
         ].map(row => row.join(',')).join('\n');
@@ -520,23 +705,14 @@ export default function Ingredients({
                             Finalized Count
                         </button>
 
-                        {/* Combined Update Button - replaces both Quick and Bulk */}
-                        <div className="flex gap-2">
-                            <button
-                                onClick={() => openUpdateModal('single')}
-                                className="px-4 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 flex items-center gap-2"
-                            >
-                                <Zap className="h-4 w-4" />
-                                Quick Update
-                            </button>
-                            <button
-                                onClick={() => openUpdateModal('bulk')}
-                                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2"
-                            >
-                                <Users className="h-4 w-4" />
-                                Bulk Update
-                            </button>
-                        </div>
+                        {/* Quick Update Button */}
+                        <button
+                            onClick={() => openUpdateModal('single')}
+                            className="px-4 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 flex items-center gap-2"
+                        >
+                            <Zap className="h-4 w-4" />
+                            Quick Update
+                        </button>
 
                         <button
                             onClick={() => setShowAddModal(true)}
@@ -604,6 +780,8 @@ export default function Ingredients({
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ingredient</th>
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Unit</th>
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Stock</th>
+                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Cost per Unit</th>
+                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Value</th>
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Min Stock</th>
                             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
                             <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
@@ -613,6 +791,8 @@ export default function Ingredients({
                         {filteredIngredients.map((ingredient) => {
                             const isLowStock = ingredient.quantity <= ingredient.min_stock && ingredient.quantity > 0;
                             const isOutOfStock = ingredient.quantity <= 0;
+                            const costPerUnit = ingredient.cost_per_unit || 0;
+                            const totalValue = ingredient.quantity * costPerUnit;
 
                             return (
                                 <tr key={ingredient.id} className="hover:bg-gray-50">
@@ -626,6 +806,16 @@ export default function Ingredients({
                                             isLowStock ? 'text-amber-600' : 'text-gray-900'
                                         }`}>
                                             {formatStock(ingredient)}
+                                        </span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <span className="font-medium text-gray-900">₱{Number(costPerUnit).toFixed(2)}</span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <span className={`font-semibold ${
+                                            totalValue > 0 ? 'text-green-600' : 'text-gray-400'
+                                        }`}>
+                                            ₱{Number(totalValue).toFixed(2)}
                                         </span>
                                     </td>
                                     <td className="px-6 py-4 text-gray-600">{ingredient.min_stock}</td>
@@ -1179,6 +1369,57 @@ export default function Ingredients({
                                             })()}
                                         </div>
                                     )}
+                                </div>
+
+                                {/* Cost Per Unit Input */}
+                                <div className="rounded-xl border-2 border-blue-200 bg-gradient-to-br from-blue-50 to-indigo-50 overflow-hidden">
+                                    <div className="w-full flex items-center justify-between px-5 py-3.5 text-sm font-semibold text-blue-700">
+                                        <span className="flex items-center gap-2.5">
+                                            <DollarSign className="h-5 w-5" />
+                                            <span>Cost Information</span>
+                                        </span>
+                                    </div>
+                                    <div className="px-5 pb-5 space-y-4">
+                                        <div>
+                                            <label className="block text-xs font-semibold text-blue-700 mb-1.5">
+                                                Cost per {formData.unit} <span className="text-blue-500">*</span>
+                                            </label>
+                                            <div className="relative">
+                                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-blue-600 font-semibold">₱</span>
+                                                <input
+                                                    type="number"
+                                                    step="0.01"
+                                                    min="0"
+                                                    value={formData.cost_per_unit || ''}
+                                                    onChange={(e) => setFormData({...formData, cost_per_unit: parseFloat(e.target.value) || 0})}
+                                                    className="w-full pl-8 pr-3 py-2.5 border border-blue-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:border-transparent bg-white font-semibold text-gray-900"
+                                                    placeholder="0.00"
+                                                />
+                                            </div>
+                                            <p className="text-xs text-blue-600 mt-1.5">
+                                                This is used to calculate COGS (Cost of Goods Sold)
+                                            </p>
+                                        </div>
+                                        {formData.cost_per_unit > 0 && (
+                                            <div className="bg-white rounded-xl p-4 border border-blue-200">
+                                                <p className="text-xs font-semibold text-blue-700 mb-2">Example Calculation</p>
+                                                <div className="space-y-1.5 text-xs">
+                                                    <div className="flex justify-between">
+                                                        <span className="text-gray-600">1 {formData.unit} costs:</span>
+                                                        <span className="font-semibold text-blue-700">₱{Number(formData.cost_per_unit).toFixed(2)}</span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-gray-600">10 {formData.unit} costs:</span>
+                                                        <span className="font-semibold text-blue-700">₱{(Number(formData.cost_per_unit) * 10).toFixed(2)}</span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-gray-600">100 {formData.unit} costs:</span>
+                                                        <span className="font-semibold text-blue-700">₱{(Number(formData.cost_per_unit) * 100).toFixed(2)}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
 
                                 {/* Current Values Summary */}

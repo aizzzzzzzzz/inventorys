@@ -1222,6 +1222,29 @@ class PosController extends Controller
                 throw $e; // Re-throw to be caught by outer catch
             }
 
+            // Calculate and save COGS data
+            try {
+                $sale->saveCostData();
+                Log::info('COGS calculated for order #' . $sale->id, [
+                    'total_cost' => $sale->total_cost,
+                    'gross_profit' => $sale->gross_profit,
+                    'profit_margin' => $sale->profit_margin
+                ]);
+            } catch (\Exception $e) {
+                Log::error('COGS calculation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                // Don't fail the order, just log the error
+            }
+
+            // Generate and save invoice number
+            try {
+                $invoiceNumber = $sale->generateInvoiceNumber();
+                $sale->update(['invoice_number' => $invoiceNumber]);
+                Log::info('Invoice number generated for order #' . $sale->id . ': ' . $invoiceNumber);
+            } catch (\Exception $e) {
+                Log::error('Invoice number generation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                // Don't fail the order, just log the error
+            }
+
             DB::commit();
 
             // Update menu last updated timestamp

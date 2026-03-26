@@ -4,9 +4,9 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Sale;
-use App\Models\Expense;
 use App\Models\Item;
 use App\Models\IngredientStock;
+use App\Models\InventoryItem;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,200 +15,284 @@ use Carbon\Carbon;
 
 class ReportsController extends Controller
 {
+    /**
+     * Display comprehensive reports dashboard with COGS and profit analytics
+     */
     public function index(Request $request)
     {
-        // Date range for reports (default to current month)
+        // Date range (default to current month)
         $startDate = $request->get('start_date', date('Y-m-01'));
         $endDate = $request->get('end_date', date('Y-m-d'));
-        $taxExpr = Schema::hasColumn('sales', 'vat_amount')
-            ? 'COALESCE(vat_amount, 0)'
-            : (Schema::hasColumn('sales', 'tax_amount') ? 'COALESCE(tax_amount, 0)' : '0');
-        $discountExpr = Schema::hasColumn('sales', 'discount_amount')
-            ? 'COALESCE(discount_amount, 0)'
-            : '0';
-        $subtotalExpr = Schema::hasColumn('sales', 'subtotal')
-            ? 'COALESCE(subtotal, total_amount)'
-            : 'COALESCE(total_amount, 0)';
 
-        // 1. SALES REPORT - database agnostic date aggregation
-        $salesData = Sale::select(
-                DB::raw("date(created_at) as date"),
-                DB::raw("COUNT(*) as orders"),
-                DB::raw("SUM(COALESCE(total_amount, 0)) as revenue"),
-                DB::raw("SUM({$subtotalExpr}) as subtotal"),
-                DB::raw("SUM({$taxExpr}) as taxes"),
-                DB::raw("SUM({$discountExpr}) as discounts")
-            )
-            ->where('status', 'completed')
-            ->whereDate('created_at', '>=', $startDate)
-            ->whereDate('created_at', '<=', $endDate)
-            ->groupBy(DB::raw("date(created_at)"))
-            ->orderBy('date', 'DESC')
-            ->get();
+        // ========== KEY METRICS ==========
+        $metrics = $this->calculateKeyMetrics($startDate, $endDate);
 
-        // 2. EXPENSES REPORT - For SQLite we need to handle differently
-        // First get all expenses in the date range
-        $expenses = Expense::whereDate('date', '>=', $startDate)
-            ->whereDate('date', '<=', $endDate)
-            ->get();
-        
-        // Group them manually by date
-        $expensesData = $expenses->groupBy(function ($expense) {
-            return Carbon::parse($expense->date)->format('Y-m-d');
-        })->map(function ($dayExpenses, $date) {
-            return [
-                'date' => $date,
-                'total_expenses' => $dayExpenses->sum('amount'),
-                'expense_count' => $dayExpenses->count(),
-            ];
-        })->values()->sortByDesc('date');
+        // ========== REVENUE VS COGS CHART DATA ==========
+        $revenueVsCogsData = $this->getRevenueVsCogsData($startDate, $endDate);
 
-        // 3. SALES RECORDS (Detailed Sales Data)
-        $salesRecordsData = Sale::with(['customer', 'paymentMethod', 'user'])
-            ->withCount('saleItems')
-            ->where('status', 'completed')
-            ->whereDate('created_at', '>=', $startDate)
-            ->whereDate('created_at', '<=', $endDate)
-            ->orderBy('created_at', 'DESC')
-            ->get()
-            ->map(function ($sale) {
-                $taxAmount = (float) ($sale->vat_amount ?? $sale->tax_amount ?? 0);
-                $discountAmount = (float) ($sale->discount_amount ?? 0);
-                $finalAmount = (float) ($sale->total_amount ?? 0);
-                $itemsCount = (int) ($sale->sale_items_count ?? 0);
+        // ========== PROFIT MARGIN TREND ==========
+        $profitMarginTrend = $this->getProfitMarginTrend($startDate, $endDate);
 
-                return [
-                    'id' => $sale->id,
-                    'txn_number' => $sale->txn_number,
-                    'sale_date' => $sale->created_at->format('Y-m-d'),
-                    'sale_time' => $sale->created_at->format('H:i:s'),
-                    'customer_name' => $sale->customer_name ?: ($sale->customer?->name ?: 'Walk-in Customer'),
-                    'cashier_name' => $sale->user?->name ?: 'No cashier',
-                    'cashier_role' => $sale->user?->role,
-                    'order_type' => $sale->order_type,
-                    'room_number' => $sale->room_number,
-                    'is_hotel' => !empty($sale->room_number) || $sale->paymentMethod?->name === 'Hotel',
-                    'is_personal' => str_contains((string) $sale->customer_name, '[PERSONAL]'),
-                    'items_count' => $itemsCount,
-                    'items_list' => $itemsCount > 0 ? $itemsCount . ' items' : 'No items',
-                    'total_amount' => (float) $sale->total_amount,
-                    'tax_amount' => $taxAmount,
-                    'discount_amount' => $discountAmount,
-                    'final_amount' => $finalAmount,
-                    'payment_method' => $sale->paymentMethod?->name,
-                    'status' => $sale->status,
-                    'invoice_number' => 'INV-' . str_pad($sale->id, 6, '0', STR_PAD_LEFT),
-                ];
-            });
+        // ========== TOP PERFORMING ITEMS (BY PROFIT) ==========
+        $topItems = $this->getTopPerformingItems($startDate, $endDate, 10);
 
-        // 4. Most sold items
-        $topItems = Item::select(
-                'items.id',
-                'items.name',
-                DB::raw('SUM(sale_items.quantity) as total_quantity'),
-                DB::raw('SUM(sale_items.total_price) as total_revenue'),
-                DB::raw('AVG(sale_items.unit_price) as avg_price')
-            )
-            ->join('sale_items', 'items.id', '=', 'sale_items.item_id')
-            ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
-            ->where('sales.status', 'completed')
-            ->whereDate('sales.created_at', '>=', $startDate)
-            ->whereDate('sales.created_at', '<=', $endDate)
-            ->groupBy('items.id', 'items.name')
-            ->orderByDesc('total_quantity')
-            ->orderByDesc('total_revenue')
-            ->limit(15)
-            ->get();
-
-        // 5. Stock alerts (aggregated from ingredient_stocks for shared inventory)
-        $stockAlerts = collect();
-        if (Schema::hasTable('ingredient_stocks')) {
-            $stockAlerts = IngredientStock::select(
-                    'ingredient_id',
-                    DB::raw('SUM(quantity) as quantity'),
-                    DB::raw('SUM(min_stock) as min_stock')
-                )
-                ->with('ingredient:id,name,unit')
-                ->groupBy('ingredient_id')
-                ->havingRaw('SUM(quantity) <= SUM(min_stock)')
-                ->orderByRaw('(SUM(min_stock) - SUM(quantity)) DESC')
-                ->get()
-                ->map(function ($row) {
-                    return [
-                        'name' => optional($row->ingredient)->name,
-                        'quantity' => (float) ($row->quantity ?? 0),
-                        'min_stock' => (float) ($row->min_stock ?? 0),
-                        'unit' => optional($row->ingredient)->unit,
-                    ];
-                })
-                ->values();
-        }
-
-        // Calculate totals
-        $totalRevenue = $salesData->sum('revenue');
-        $totalOrders = $salesData->sum('orders');
-        $avgOrderValue = $totalOrders > 0 ? $totalRevenue / $totalOrders : 0;
-        $totalExpenses = $expensesData->sum('total_expenses');
-        $netProfit = $totalRevenue - $totalExpenses;
-        $profitMargin = $totalRevenue > 0 ? ($netProfit / $totalRevenue) * 100 : 0;
-
-        // Calculate sales records totals
-        $salesRecordsTotal = $salesRecordsData->sum('final_amount');
-        $salesRecordsCount = $salesRecordsData->count();
-        $avgSaleAmount = $salesRecordsCount > 0 ? $salesRecordsTotal / $salesRecordsCount : 0;
-
-        // ── TC (Transaction Count) averages ──────────────────────────────────────
-        // Today's TC
-        $todayTC = (int) Sale::where('status', 'completed')
-            ->whereDate('created_at', now()->format('Y-m-d'))
-            ->count();
-
-        // Avg TC per day = total orders / number of distinct days that had sales
-        $daysWithSales = $salesData->count();
-        $avgTcPerDay = $daysWithSales > 0 ? round($totalOrders / $daysWithSales, 1) : 0;
-
-        // Group daily sales by month, then average monthly TC
-        $monthlyTC = $salesData->groupBy(function ($row) {
-            return Carbon::parse($row->date)->format('Y-m');
-        })->map(fn($rows) => $rows->sum('orders'));
-        $avgTcPerMonth = $monthlyTC->count() > 0
-            ? round($monthlyTC->avg(), 1)
-            : 0;
-
-        // Avg TC per year = project from the monthly average × 12
-        $avgTcPerYear = round($avgTcPerMonth * 12, 0);
-
-        // Daily TC breakdown for the selected period (for the table)
-        $dailyTcBreakdown = $salesData->map(fn($row) => [
-            'date'   => $row->date,
-            'tc'     => (int) $row->orders,
-            'revenue'=> (float) $row->revenue,
-        ])->sortByDesc('date')->values();
+        // ========== INVENTORY VALUATION ==========
+        $inventoryValuation = $this->calculateInventoryValuation();
 
         return Inertia::render('Admin/Reports', [
-            'salesData' => $salesData,
-            'expensesData' => $expensesData,
-            'salesRecordsData' => $salesRecordsData,
+            'metrics' => $metrics,
+            'revenueVsCogsData' => $revenueVsCogsData,
+            'profitMarginTrend' => $profitMarginTrend,
             'topItems' => $topItems,
-            'stockAlerts' => $stockAlerts,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
-            'dailyTcBreakdown' => $dailyTcBreakdown,
-            'totals' => [
-                'revenue' => $totalRevenue,
-                'orders' => $totalOrders,
-                'avgOrderValue' => $avgOrderValue,
-                'expenses' => $totalExpenses,
-                'netProfit' => $netProfit,
-                'profitMargin' => $profitMargin,
-                'salesRecordsTotal' => $salesRecordsTotal,
-                'salesRecordsCount' => $salesRecordsCount,
-                'avgSaleAmount' => $avgSaleAmount,
-                'todayTC' => $todayTC,
-                'avgTcPerDay' => $avgTcPerDay,
-                'avgTcPerMonth' => $avgTcPerMonth,
-                'avgTcPerYear' => $avgTcPerYear,
-            ]
+            'inventoryValuation' => $inventoryValuation,
+            'filters' => [
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+            ],
+        ]);
+    }
+
+    /**
+     * Calculate key financial metrics
+     */
+    private function calculateKeyMetrics($startDate, $endDate)
+    {
+        $completedOrders = Sale::where('status', 'completed')
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->get();
+
+        $totalRevenue = $completedOrders->sum('total_amount') ?? 0;
+        $totalCOGS = $completedOrders->sum(function($order) {
+            return (float) ($order->total_cost ?? 0);
+        });
+        $grossProfit = $totalRevenue - $totalCOGS;
+        $profitMargin = $totalRevenue > 0 ? ($grossProfit / $totalRevenue) * 100 : 0;
+
+        $totalOrders = $completedOrders->count();
+        $averageOrderValue = $totalOrders > 0 ? $totalRevenue / $totalOrders : 0;
+
+        return [
+            'total_revenue' => round($totalRevenue, 2),
+            'total_cogs' => round($totalCOGS, 2),
+            'gross_profit' => round($grossProfit, 2),
+            'profit_margin' => round($profitMargin, 2),
+            'total_orders' => $totalOrders,
+            'average_order_value' => round($averageOrderValue, 2),
+        ];
+    }
+
+    /**
+     * Get revenue vs COGS data for bar chart (grouped by date)
+     */
+    private function getRevenueVsCogsData($startDate, $endDate)
+    {
+        return Sale::where('status', 'completed')
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->select(
+                DB::raw('DATE(created_at) as date'),
+                DB::raw('SUM(total_amount) as revenue'),
+                DB::raw('SUM(COALESCE(total_cost, 0)) as cogs'),
+                DB::raw('SUM(total_amount - COALESCE(total_cost, 0)) as profit')
+            )
+            ->groupBy(DB::raw('DATE(created_at)'))
+            ->orderBy('date', 'ASC')
+            ->get()
+            ->map(function($item) {
+                return [
+                    'date' => $item->date,
+                    'revenue' => (float) $item->revenue,
+                    'cogs' => (float) $item->cogs,
+                    'profit' => (float) $item->profit,
+                ];
+            });
+    }
+
+    /**
+     * Get profit margin trend for line chart
+     */
+    private function getProfitMarginTrend($startDate, $endDate)
+    {
+        return Sale::where('status', 'completed')
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->select(
+                DB::raw('DATE(created_at) as date'),
+                DB::raw('SUM(total_amount) as revenue'),
+                DB::raw('SUM(COALESCE(total_cost, 0)) as cogs')
+            )
+            ->groupBy(DB::raw('DATE(created_at)'))
+            ->orderBy('date', 'ASC')
+            ->get()
+            ->map(function($item) {
+                $profit = $item->revenue - $item->cogs;
+                $margin = $item->revenue > 0 ? ($profit / $item->revenue) * 100 : 0;
+
+                return [
+                    'date' => $item->date,
+                    'margin' => round($margin, 2),
+                ];
+            });
+    }
+
+    /**
+     * Get top performing items by profit
+     */
+    private function getTopPerformingItems($startDate, $endDate, $limit = 10)
+    {
+        // Check if recipes table exists
+        if (!\Schema::hasTable('recipes')) {
+            // Fallback: return empty array if recipes table doesn't exist
+            return collect([]);
+        }
+
+        // Get all completed orders in date range
+        $orderIds = Sale::where('status', 'completed')
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->pluck('id');
+
+        if ($orderIds->isEmpty()) {
+            return collect([]);
+        }
+
+        // Get sale items with their recipes
+        $items = DB::table('sale_items')
+            ->whereIn('sale_id', $orderIds)
+            ->join('items', 'sale_items.item_id', '=', 'items.id')
+            ->leftJoin('recipes', 'items.id', '=', 'recipes.item_id')
+            ->leftJoin('inventory_items', 'recipes.inventory_item_id', '=', 'inventory_items.id')
+            ->select(
+                'items.id as item_id',
+                'items.name as item_name',
+                'sale_items.quantity as sold_quantity',
+                'sale_items.unit_price as unit_price',
+                'inventory_items.cost_per_unit',
+                'recipes.qty as recipe_qty',
+                DB::raw('sale_items.quantity * sale_items.unit_price as item_revenue'),
+                DB::raw('COALESCE(recipes.qty, 0) * COALESCE(inventory_items.cost_per_unit, 0) * sale_items.quantity as item_cost')
+            )
+            ->get();
+
+        // Aggregate by item
+        $aggregated = $items->groupBy('item_id')->map(function($group) {
+            $totalRevenue = $group->sum('item_revenue');
+            $totalCost = $group->sum('item_cost');
+            $totalProfit = $totalRevenue - $totalCost;
+            $profitMargin = $totalRevenue > 0 ? ($totalProfit / $totalRevenue) * 100 : 0;
+
+            return [
+                'item_id' => $group->first()->item_id,
+                'item_name' => $group->first()->item_name,
+                'units_sold' => $group->sum('sold_quantity'),
+                'total_revenue' => round($totalRevenue, 2),
+                'total_cost' => round($totalCost, 2),
+                'gross_profit' => round($totalProfit, 2),
+                'profit_margin' => round($profitMargin, 2),
+            ];
+        })->sortByDesc('gross_profit')
+         ->take($limit)
+         ->values();
+
+        return $aggregated;
+    }
+
+    /**
+     * Calculate inventory valuation report
+     * Total value = SUM(quantity × cost_per_unit) for all items in stock
+     */
+    private function calculateInventoryValuation()
+    {
+        // Check if inventory_items table exists
+        if (!Schema::hasTable('inventory_items')) {
+            return [
+                'items' => [],
+                'summary' => [
+                    'total_valuation' => 0,
+                    'total_items' => 0,
+                    'total_skus' => 0,
+                ],
+            ];
+        }
+
+        $items = InventoryItem::query()
+            ->leftJoin('categories', 'inventory_items.category_id', '=', 'categories.id')
+            ->select(
+                'inventory_items.id',
+                'inventory_items.name',
+                'inventory_items.quantity',
+                'inventory_items.unit',
+                'inventory_items.cost_per_unit',
+                'categories.name as category_name',
+                DB::raw('inventory_items.quantity * inventory_items.cost_per_unit as total_value')
+            )
+            ->where('inventory_items.quantity', '>', 0)
+            ->orderBy('total_value', 'DESC')
+            ->get();
+
+        $totalValuation = $items->sum('total_value');
+        $totalItems = $items->sum('quantity');
+
+        return [
+            'items' => $items,
+            'summary' => [
+                'total_valuation' => round($totalValuation, 2),
+                'total_items' => $totalItems,
+                'total_skus' => $items->count(),
+            ],
+        ];
+    }
+
+    /**
+     * Display inventory valuation report page
+     */
+    public function inventoryValuation(Request $request)
+    {
+        $categoryId = $request->get('category_id');
+        $inventoryValuation = $this->calculateInventoryValuation();
+
+        return Inertia::render('Admin/Reports/InventoryValuation', [
+            'items' => $inventoryValuation['items'],
+            'summary' => $inventoryValuation['summary'],
+            'filters' => [
+                'category_id' => $categoryId,
+            ],
+        ]);
+    }
+
+    /**
+     * Export COGS report to CSV
+     */
+    public function exportCogs(Request $request)
+    {
+        $startDate = $request->get('start_date', date('Y-m-01'));
+        $endDate = $request->get('end_date', date('Y-m-d'));
+
+        $orders = Sale::where('status', 'completed')
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->with(['saleItems.item', 'customer'])
+            ->orderBy('created_at', 'DESC')
+            ->get();
+
+        $csvData = "Date,Order #,Invoice #,Customer,Revenue,COGS,Gross Profit,Profit Margin%\n";
+
+        foreach ($orders as $order) {
+            $profit = $order->total_amount - ($order->total_cost ?? 0);
+            $margin = $order->total_amount > 0 ? ($profit / $order->total_amount) * 100 : 0;
+
+            $csvData .= sprintf(
+                "%s,%s,%s,%s,%.2f,%.2f,%.2f,%.2f\n",
+                $order->created_at->format('Y-m-d'),
+                $order->order_number,
+                $order->invoice_number ?? 'N/A',
+                $order->customer_name ?? 'Walk-in',
+                $order->total_amount,
+                $order->total_cost ?? 0,
+                $profit,
+                $margin
+            );
+        }
+
+        return response($csvData, 200, [
+            'Content-Type' => 'text/csv',
+            'Content-Disposition' => 'attachment; filename="cogs_report_' . $startDate . '_to_' . $endDate . '.csv"',
         ]);
     }
 }
