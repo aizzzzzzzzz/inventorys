@@ -58,7 +58,8 @@ class RestoOrderController extends Controller
 
                 return [
                     'id' => $order->id,
-                    'order_number' => 'ORD-' . str_pad($order->id, 5, '0', STR_PAD_LEFT),
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
                     'order_type' => $order->order_type ?? 'takeout',
                     'customer_name' => $customerName,
                     'is_hotel' => $isHotel,
@@ -173,7 +174,8 @@ class RestoOrderController extends Controller
 
                 return [
                     'id' => $order->id,
-                    'order_number' => 'ORD-' . str_pad($order->id, 5, '0', STR_PAD_LEFT),
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
                     'order_type' => $order->order_type ?? 'takeout',
                     'customer_name' => $customerName,
                     'is_hotel' => $isHotel,
@@ -203,20 +205,20 @@ class RestoOrderController extends Controller
 
     /**
      * Mark resto order as preparing
+     * Only updates resto items, not kitchen items
      */
     public function startPreparing(Request $request, Sale $order)
     {
         DB::beginTransaction();
         try {
-            $order->update([
-                'status' => 'preparing',
-            ]);
-
-            // Update only resto items
-            $this->restoSaleItemsQuery($order->id)
-                ->update([
-                    'status' => 'preparing',
-                ]);
+            // Update only resto items (non-kitchen items)
+            foreach ($order->saleItems as $item) {
+                if (!$this->isKitchenSaleItem($item)) {
+                    $item->update([
+                        'status' => 'preparing',
+                    ]);
+                }
+            }
 
             DB::commit();
 
@@ -233,7 +235,7 @@ class RestoOrderController extends Controller
             DB::rollBack();
             Log::error('Resto start preparing failed: ' . $e->getMessage());
             return response()->json([
-                'success' => false, 
+                'success' => false,
                 'error' => $e->getMessage()
             ], 500);
         }
@@ -241,19 +243,20 @@ class RestoOrderController extends Controller
 
     /**
      * Mark resto order as ready
+     * Only updates resto items, not kitchen items
      */
     public function markReady(Request $request, Sale $order)
     {
         DB::beginTransaction();
         try {
-            $order->update([
-                'status' => 'ready',
-            ]);
-
-            $this->restoSaleItemsQuery($order->id)
-                ->update([
-                    'status' => 'ready',
-                ]);
+            // Update only resto items (non-kitchen items)
+            foreach ($order->saleItems as $item) {
+                if (!$this->isKitchenSaleItem($item)) {
+                    $item->update([
+                        'status' => 'ready',
+                    ]);
+                }
+            }
 
             DB::commit();
 
@@ -270,7 +273,7 @@ class RestoOrderController extends Controller
             DB::rollBack();
             Log::error('Resto mark ready failed: ' . $e->getMessage());
             return response()->json([
-                'success' => false, 
+                'success' => false,
                 'error' => $e->getMessage()
             ], 500);
         }
@@ -348,7 +351,8 @@ class RestoOrderController extends Controller
 
                 return [
                     'id' => $order->id,
-                    'order_number' => 'ORD-' . str_pad($order->id, 5, '0', STR_PAD_LEFT),
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
                     'order_type' => $order->order_type ?? 'takeout',
                     'customer_name' => $customerName,
                     'is_hotel' => $isHotel,

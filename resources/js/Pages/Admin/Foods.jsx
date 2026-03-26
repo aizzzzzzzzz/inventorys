@@ -59,6 +59,7 @@ export default function Foods({
     const [currentTab, setCurrentTab] = useState('items');
     const [categories, setCategories] = useState(initialCategories);
     const [items, setItems] = useState(initialItems);
+    const [categoryTypeTab, setCategoryTypeTab] = useState('all'); // 'all', 'resto', 'kitchen'
     const [showAddSubcategoryModal, setShowAddSubcategoryModal] = useState(false);
     const [showEditSubcategoryModal, setShowEditSubcategoryModal] = useState(false);
     const [newSubcategory, setNewSubcategory] = useState({ 

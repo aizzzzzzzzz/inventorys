@@ -5,9 +5,11 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\IngredientStock;
+use App\Models\InventoryPool;
 use App\Models\Item;
 use App\Models\PurchaseOrder;
 use App\Models\SaleItem;
+use App\Models\StockCountBatch;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -276,14 +278,41 @@ class InventoryReportController extends Controller
 
     private function availablePoolsForUser(Request $request): array
     {
-        // Shared inventory — all roles see the same combined pool
-        return ['combined'];
+        $role = strtolower((string) optional($request->user())->role);
+
+        if (in_array($role, ['admin', 'manager'], true)) {
+            return [InventoryPool::RESTO, InventoryPool::KITCHEN];
+        }
+
+        if ($role === 'kitchen') {
+            return [InventoryPool::KITCHEN];
+        }
+
+        if ($role === 'kitchen_resto') {
+            return [InventoryPool::RESTO];
+        }
+
+        return [InventoryPool::RESTO];
     }
 
     private function resolvePoolFromRequest(Request $request): string
     {
-        // Shared inventory — always use combined pool
-        return 'combined';
+        $allowedPools = $this->availablePoolsForUser($request);
+        $requested = strtolower(trim((string) (
+            $request->get('pool')
+            ?? $request->get('inventory_pool_code')
+            ?? ''
+        )));
+
+        if ($requested === 'combined') {
+            $requested = '';
+        }
+
+        if ($requested !== '' && in_array($requested, $allowedPools, true)) {
+            return $requested;
+        }
+
+        return $allowedPools[0] ?? InventoryPool::RESTO;
     }
 
     private function stocksForPool(string $poolCode)
@@ -330,10 +359,9 @@ class InventoryReportController extends Controller
             return [(float) $stocks->sum('quantity'), (float) $stocks->sum('min_stock')];
         }
 
-        $effectivePool = $poolCode === 'combined' ? ($itemPoolCode ?? 'resto') : $poolCode;
         $stock = IngredientStock::where('ingredient_id', $ingredientId)
-            ->whereHas('pool', function ($q) use ($effectivePool) {
-                $q->where('code', $effectivePool);
+            ->whereHas('pool', function ($q) use ($poolCode) {
+                $q->where('code', $poolCode);
             })
             ->first();
 
@@ -347,8 +375,7 @@ class InventoryReportController extends Controller
             return (float) ($stockCosts->avg() ?? $ingredient->cost_per_unit ?? 0);
         }
 
-        $effectivePool = $poolCode === 'combined' ? ($itemPoolCode ?? 'resto') : $poolCode;
-        $stock = $ingredient->stocks->first(fn ($s) => optional($s->pool)->code === $effectivePool);
+        $stock = $ingredient->stocks->first(fn ($s) => optional($s->pool)->code === $poolCode);
         return (float) (optional($stock)->cost_per_unit ?? $ingredient->cost_per_unit ?? 0);
     }
 
@@ -359,6 +386,7 @@ class InventoryReportController extends Controller
      */
     public function exportUsageCsv(Request $request)
     {
+        $poolCode = $this->resolvePoolFromRequest($request);
         $period  = $request->get('period', 'daily'); // daily | today | week | month
         $now     = Carbon::now('Asia/Manila');
 
@@ -401,15 +429,27 @@ class InventoryReportController extends Controller
                 $q->whereDate('created_at', '>=', $startDate->toDateString())
                   ->whereDate('created_at', '<=', $endDate->toDateString())
                   ->where('status', 'completed');
-            })
+            });
+
+        if ($poolCode !== 'combined') {
+            $saleItems->whereHas('item', function ($q) use ($poolCode) {
+                $q->where('inventory_pool_code', $poolCode);
+            });
+        }
+
+        $saleItems = $saleItems
             ->get();
 
         // Load ALL ingredients fresh with their stocks — quantity lives in ingredient_stocks
         $allIngredients = \App\Models\Ingredient::with('stocks')->orderBy('name')->get()->keyBy('id');
 
         // Helper: get real current quantity from stocks (same logic as InventoryController)
-        $getQty = fn($ing) => (float) $ing->stocks->sum('quantity');
-        $getMin = fn($ing) => (float) $ing->stocks->sum('min_stock');
+        $getQty = fn($ing) => $poolCode === 'combined'
+            ? (float) $ing->stocks->sum('quantity')
+            : (float) optional($ing->stocks->first(fn($s) => optional($s->pool)->code === $poolCode))->quantity;
+        $getMin = fn($ing) => $poolCode === 'combined'
+            ? (float) $ing->stocks->sum('min_stock')
+            : (float) optional($ing->stocks->first(fn($s) => optional($s->pool)->code === $poolCode))->min_stock;
 
         // Unit conversion helper — converts recipe pivot unit to ingredient stock unit
         $convertToStockUnit = function (float $qty, ?string $pivotUnit, string $stockUnit): float {
@@ -505,6 +545,95 @@ class InventoryReportController extends Controller
                     number_format($row['starting_stock'], 3, '.', ''),
                     number_format($row['used'], 3, '.', ''),
                     number_format($row['remaining'], 3, '.', ''),
+                ]);
+            }
+
+            fclose($handle);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Export pre-count stock template CSV.
+     * Columns: Product Name | Current Stock | Actual Counted Stock
+     */
+    public function exportStockCountTemplateCsv(Request $request)
+    {
+        $poolCode = $this->resolvePoolFromRequest($request);
+        $stocks = $this->stocksForPool($poolCode)
+            ->sortBy(fn($s) => strtolower((string) optional($s->ingredient)->name))
+            ->values();
+
+        $filename = "Stock_Count_Template_{$poolCode}_" . now('Asia/Manila')->format('Ymd_His') . ".csv";
+        $headers = [
+            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Cache-Control'       => 'no-cache',
+        ];
+
+        $callback = function () use ($stocks, $poolCode) {
+            $handle = fopen('php://output', 'w');
+            fwrite($handle, "\xEF\xBB\xBF");
+            fputcsv($handle, ['CJ Brew & Dine - Stock Count Template']);
+            fputcsv($handle, ['Pool:', strtoupper($poolCode)]);
+            fputcsv($handle, ['Generated:', now('Asia/Manila')->format('M d, Y h:i A')]);
+            fputcsv($handle, []);
+            fputcsv($handle, ['Product Name', 'Current Stock #', 'Actual Counted Stock']);
+
+            foreach ($stocks as $stock) {
+                fputcsv($handle, [
+                    optional($stock->ingredient)->name,
+                    number_format((float) $stock->quantity, 3, '.', ''),
+                    '',
+                ]);
+            }
+
+            fclose($handle);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Export finalized stock-count CSV by saved batch.
+     * Columns: OR Number | Date | Product Name | Current Stock # | Actual Counted Stock | Variance
+     */
+    public function exportFinalizedStockCountCsv(Request $request, int $batchId)
+    {
+        $batch = StockCountBatch::with(['items.ingredient'])->findOrFail($batchId);
+        $allowedPools = $this->availablePoolsForUser($request);
+        if (!in_array($batch->inventory_pool_code, $allowedPools, true)) {
+            abort(403, 'Not allowed to export this stock count batch.');
+        }
+
+        $filename = "Stock_Count_Final_{$batch->inventory_pool_code}_{$batch->id}.csv";
+        $headers = [
+            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Cache-Control'       => 'no-cache',
+        ];
+
+        $callback = function () use ($batch) {
+            $handle = fopen('php://output', 'w');
+            fwrite($handle, "\xEF\xBB\xBF");
+            fputcsv($handle, ['CJ Brew & Dine - Finalized Stock Count']);
+            fputcsv($handle, ['Batch ID:', $batch->id]);
+            fputcsv($handle, ['Pool:', strtoupper((string) $batch->inventory_pool_code)]);
+            fputcsv($handle, ['OR Number:', $batch->or_number]);
+            fputcsv($handle, ['Count Date:', optional($batch->count_date)->format('Y-m-d')]);
+            fputcsv($handle, ['Generated:', now('Asia/Manila')->format('M d, Y h:i A')]);
+            fputcsv($handle, []);
+            fputcsv($handle, ['OR Number', 'Date', 'Product Name', 'Current Stock #', 'Actual Counted Stock', 'Variance']);
+
+            foreach ($batch->items->sortBy(fn($i) => strtolower((string) optional($i->ingredient)->name))->values() as $item) {
+                fputcsv($handle, [
+                    $batch->or_number,
+                    optional($batch->count_date)->format('Y-m-d'),
+                    optional($item->ingredient)->name,
+                    number_format((float) $item->current_stock, 3, '.', ''),
+                    number_format((float) $item->actual_counted_stock, 3, '.', ''),
+                    number_format((float) $item->variance, 3, '.', ''),
                 ]);
             }
 

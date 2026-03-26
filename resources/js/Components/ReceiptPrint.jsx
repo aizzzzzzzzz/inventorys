@@ -173,6 +173,7 @@ export default function ReceiptPrint({ receipt, onClose }) {
                 )}
 
                 <Row label="Order #:"   value={receipt.order_number} bold />
+                {receipt.txn_number && <Row label="TXN #:" value={receipt.txn_number} bold />}
                 <Row label="Cashier:"   value={cashierName} />
                 <Row label="Customer:"  value={customerName} />
                 {receipt.room_number && <Row label="Room:" value={receipt.room_number} />}

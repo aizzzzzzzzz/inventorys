@@ -24,7 +24,7 @@ class KitchenOrderController extends Controller
         
         // Get orders with kitchen items
         $orders = $this->kitchenSalesQuery()
-            ->with(['saleItems.kitchenItem.category', 'saleItems.item', 'customer', 'paymentMethod'])
+            ->with(['saleItems.kitchenItem.category', 'saleItems.item:id,name,menu_visibility', 'customer', 'paymentMethod'])
             ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
             ->whereDate('created_at', $dateFilter)
             ->orderBy('created_at', 'asc')
@@ -34,12 +34,37 @@ class KitchenOrderController extends Controller
                 $kitchenItems = [];
                 foreach ($order->saleItems as $item) {
                     if ($this->isKitchenSaleItemForRole($item, $userRole)) {
+                        // Load the kitchen item relation if it exists
+                        if ($item->kitchen_item_id && !$item->relationLoaded('kitchenItem')) {
+                            $item->load('kitchenItem');
+                        }
+
+                        // Load the regular item relation if it exists
+                        if ($item->item_id && !$item->relationLoaded('item')) {
+                            $item->load('item');
+                        }
+
+                        // Determine kitchen_type from menu_visibility
+                        $kitchenType = 'kitchen'; // default to kitchen (food)
+                        $menuVisibility = null;
+
+                        if ($item->kitchenItem) {
+                            $menuVisibility = $item->kitchenItem->menu_visibility;
+                        } elseif ($item->item) {
+                            $menuVisibility = $item->item->menu_visibility;
+                        }
+
+                        if ($menuVisibility === 'both' || $menuVisibility === 'resto') {
+                            $kitchenType = 'resto';
+                        }
+
                         $kitchenItems[] = [
                             'id' => $item->id,
                             'name' => $item->item_name,
                             'quantity' => $item->quantity,
                             'kitchen_status' => $item->kitchen_status ?? 'pending',
                             'notes' => $this->cleanNotes($item->special_instructions),
+                            'kitchen_type' => $kitchenType,
                         ];
                     }
                 }
@@ -48,7 +73,8 @@ class KitchenOrderController extends Controller
 
                 return [
                     'id' => $order->id,
-                    'order_number' => 'ORD-' . str_pad($order->id, 5, '0', STR_PAD_LEFT),
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
                     'order_type' => $order->order_type ?? 'takeout',
                     'customer_name' => $order->customer_name ?? 'Walk-in Customer',
                     'is_hotel' => $isHotel,
@@ -70,6 +96,7 @@ class KitchenOrderController extends Controller
         return Inertia::render('Admin/Kitchen', [
             'orders' => $orders,
             'hasNewOrder' => false,
+            'userRole' => $userRole,
             'stats' => [
                 'pending' => $orders->where('kitchen_status', 'pending')->count(),
                 'preparing' => $orders->where('kitchen_status', 'preparing')->count(),
@@ -102,19 +129,45 @@ class KitchenOrderController extends Controller
                 $kitchenItems = [];
                 foreach ($order->saleItems as $item) {
                     if ($this->isKitchenSaleItemForRole($item, $userRole)) {
+                        // Load the kitchen item relation if it exists
+                        if ($item->kitchen_item_id && !$item->relationLoaded('kitchenItem')) {
+                            $item->load('kitchenItem');
+                        }
+
+                        // Load the regular item relation if it exists
+                        if ($item->item_id && !$item->relationLoaded('item')) {
+                            $item->load('item');
+                        }
+
+                        // Determine kitchen_type from menu_visibility
+                        $kitchenType = 'kitchen'; // default to kitchen (food)
+                        $menuVisibility = null;
+
+                        if ($item->kitchenItem) {
+                            $menuVisibility = $item->kitchenItem->menu_visibility;
+                        } elseif ($item->item) {
+                            $menuVisibility = $item->item->menu_visibility;
+                        }
+
+                        if ($menuVisibility === 'both' || $menuVisibility === 'resto') {
+                            $kitchenType = 'resto';
+                        }
+
                         $kitchenItems[] = [
                             'id' => $item->id,
                             'name' => $item->item_name,
                             'quantity' => $item->quantity,
                             'kitchen_status' => $item->kitchen_status ?? 'pending',
                             'notes' => $this->cleanNotes($item->special_instructions),
+                            'kitchen_type' => $kitchenType,
                         ];
                     }
                 }
 
                 return [
                     'id' => $order->id,
-                    'order_number' => 'ORD-' . str_pad($order->id, 5, '0', STR_PAD_LEFT),
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
                     'order_type' => $order->order_type ?? 'takeout',
                     'customer_name' => $order->customer_name ?? 'Walk-in Customer',
                     'is_hotel' => $order->paymentMethod && $order->paymentMethod->name === 'Hotel',
@@ -229,7 +282,7 @@ class KitchenOrderController extends Controller
 
     /**
      * NEW: Check if a sale item belongs to a specific kitchen role
-     * 
+     *
      * @param SaleItem $item The sale item to check
      * @param string $userRole The current user's role ('kitchen' or 'kitchen_resto')
      * @return bool True if the item belongs to this kitchen
@@ -238,6 +291,11 @@ class KitchenOrderController extends Controller
     {
         // First check if it's a kitchen item at all
         if (!$this->isKitchenSaleItem($item)) {
+            Log::info('Kitchen item check FAILED - not a kitchen item', [
+                'sale_item_id' => $item->id,
+                'kitchen_status' => $item->kitchen_status,
+                'kitchen_item_id' => $item->kitchen_item_id,
+            ]);
             return false;
         }
 
@@ -253,15 +311,40 @@ class KitchenOrderController extends Controller
 
         // Get menu_visibility from the kitchen_item or regular item
         $menuVisibility = null;
-        
+
         if ($item->kitchenItem) {
             $menuVisibility = $item->kitchenItem->menu_visibility;
         } elseif ($item->item) {
             $menuVisibility = $item->item->menu_visibility;
         }
 
+        // Debug logging - check admin/manager FIRST before any other checks
+        Log::info('Kitchen item role check START', [
+            'sale_item_id' => $item->id,
+            'item_id' => $item->item_id,
+            'kitchen_item_id' => $item->kitchen_item_id,
+            'user_role' => $userRole,
+            'menu_visibility' => $menuVisibility,
+            'has_item' => $item->item ? true : false,
+            'has_kitchen_item' => $item->kitchenItem ? true : false,
+            'is_admin_or_manager' => in_array($userRole, ['admin', 'manager']),
+        ]);
+
+        // Admin and manager can see ALL kitchen items - CHECK THIS FIRST!
+        if (in_array($userRole, ['admin', 'manager'])) {
+            Log::info('Kitchen item check PASSED - admin/manager role', [
+                'sale_item_id' => $item->id,
+                'user_role' => $userRole,
+            ]);
+            return true;
+        }
+
         // If menu_visibility is 'both', it appears in both kitchens
         if ($menuVisibility === 'both') {
+            Log::info('Kitchen item check PASSED - menu_visibility both', [
+                'sale_item_id' => $item->id,
+                'menu_visibility' => $menuVisibility,
+            ]);
             return true;
         }
 
@@ -269,17 +352,28 @@ class KitchenOrderController extends Controller
         // 'kitchen' role sees items with menu_visibility = 'kitchen'
         // 'kitchen_resto' role sees items with menu_visibility = 'resto'
         if ($userRole === 'kitchen' && $menuVisibility === 'kitchen') {
+            Log::info('Kitchen item check PASSED - kitchen role + kitchen visibility', [
+                'sale_item_id' => $item->id,
+                'user_role' => $userRole,
+                'menu_visibility' => $menuVisibility,
+            ]);
             return true;
         }
 
         if ($userRole === 'kitchen_resto' && $menuVisibility === 'resto') {
+            Log::info('Kitchen item check PASSED - kitchen_resto role + resto visibility', [
+                'sale_item_id' => $item->id,
+                'user_role' => $userRole,
+                'menu_visibility' => $menuVisibility,
+            ]);
             return true;
         }
 
-        // Admin and manager can see all kitchen items
-        if (in_array($userRole, ['admin', 'manager'])) {
-            return true;
-        }
+        Log::info('Kitchen item check FAILED - no match', [
+            'sale_item_id' => $item->id,
+            'user_role' => $userRole,
+            'menu_visibility' => $menuVisibility,
+        ]);
 
         return false;
     }

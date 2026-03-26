@@ -194,6 +194,7 @@ class FoodItemController extends Controller
                             'quantity_required' => $ing['quantity_required'] ?? 0,
                             'unit' => $ing['unit'] ?? 'unit',
                             'notes' => $ing['notes'] ?? null,
+                            'is_main' => (bool) ($ing['is_main'] ?? false),
                         ];
                     }
                 }
@@ -314,6 +315,7 @@ class FoodItemController extends Controller
                             'quantity_required' => $ing['quantity_required'] ?? 0,
                             'unit' => $ing['unit'] ?? 'unit',
                             'notes' => $ing['notes'] ?? null,
+                            'is_main' => (bool) ($ing['is_main'] ?? false),
                         ];
                     }
                 }
@@ -651,16 +653,20 @@ Log::error('Failed to broadcast menu update: ' . $e->getMessage());
 
     private function resolveItemPoolCode(Item $item): string
     {
-        // Shared inventory — always use combined pool for availability checks
-        return 'combined';
+        $poolCode = strtolower(trim((string) $item->inventory_pool_code));
+        if (in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)) {
+            return $poolCode;
+        }
+
+        if ($item->category_id) {
+            return $this->resolvePoolFromCategory((int) $item->category_id);
+        }
+
+        return InventoryPool::RESTO;
     }
 
     private function availableIngredientQuantityForPool($ingredient, string $poolCode): float
     {
-        // Shared inventory — sum all pools for combined, otherwise filter by pool
-        if ($poolCode === 'combined') {
-            return (float) $ingredient->stocks->sum('quantity');
-        }
         return (float) optional(
             $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
         )->quantity;
@@ -852,7 +858,14 @@ Log::error('Failed to broadcast menu update: ' . $e->getMessage());
         $unit     = $ing->pivot->unit ?? $ing->unit;
         $cost     = (float)$ing->cost_per_unit;
         $stock    = $this->availableIngredientQuantityForPool($ing, $poolCode);
-        $base     = ['id'=>$ing->id,'name'=>$ing->name,'unit'=>$unit,'cost_per_unit'=>$cost,'quantity'=>$stock];
+        $base     = [
+            'id'=>$ing->id,
+            'name'=>$ing->name,
+            'unit'=>$unit,
+            'cost_per_unit'=>$cost,
+            'quantity'=>$stock,
+            'is_main' => (bool) ($ing->pivot->is_main ?? false),
+        ];
 
         if (preg_match('/^\[dual:([\d.]+):([\d.]+)\]\s*/', $notes, $m)) {
             $cleanNotes = preg_replace('/^\[dual:[\d.]+:[\d.]+\]\s*/', '', $notes);

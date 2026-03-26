@@ -177,6 +177,7 @@ export default function FoodItemForm({
                     pieces_per_box:    ing?.pieces_per_box ?? null,
                     cost_per_unit:     ing?.cost_per_unit ?? 0,
                     current_stock:     ing?.current_stock ?? ing?.quantity ?? 0,
+                    is_main:           Boolean(ing?.pivot?.is_main ?? ing?.is_main ?? false),
                 };
                 if (isDual && dualMatch) {
                     const cleanNotes = rawNotes.replace(/^\[dual:[\d.]+:[\d.]+\]\s*/i, '');
@@ -226,6 +227,7 @@ export default function FoodItemForm({
     const [addQtyVenti,  setAddQtyVenti]  = useState('');
     const [addUnit,     setAddUnit]     = useState('');
     const [addNotes,    setAddNotes]    = useState('');
+    const [showAllIngredients, setShowAllIngredients] = useState(false);
     const [errors,      setErrors]      = useState({});
     const [isLoading,   setIsLoading]   = useState(false);
 
@@ -289,7 +291,7 @@ export default function FoodItemForm({
             if (!cv.ok) { setErrors({ unit: cv.label }); return; }
             const base = { id: selected.id, name: selected.name, unit: addUnit,
                 stock_unit: selected.unit, pieces_per_box: selected.pieces_per_box ?? null,
-                notes: addNotes, cost_per_unit: selected.cost_per_unit, current_stock: selected.quantity };
+                notes: addNotes, cost_per_unit: selected.cost_per_unit, current_stock: selected.quantity, is_main: true };
             setFormData(prev => ({ ...prev, ingredients: [...prev.ingredients,
                 { ...base, quantity_required: tq, portion: 'tall'   },
                 { ...base, quantity_required: gq, portion: 'grande' },
@@ -310,7 +312,7 @@ export default function FoodItemForm({
             if (!cw.ok) { setErrors({ unit: cw.label }); return; }
             const base = { id: selected.id, name: selected.name, unit: addUnit,
                 stock_unit: selected.unit, pieces_per_box: selected.pieces_per_box ?? null,
-                notes: addNotes, cost_per_unit: selected.cost_per_unit, current_stock: selected.quantity };
+                notes: addNotes, cost_per_unit: selected.cost_per_unit, current_stock: selected.quantity, is_main: true };
             setFormData(prev => ({ ...prev, ingredients: [...prev.ingredients,
                 { ...base, quantity_required: sq, portion: 'solo'  },
                 { ...base, quantity_required: wq, portion: 'whole' },
@@ -327,6 +329,7 @@ export default function FoodItemForm({
                     unit: addUnit, stock_unit: selected.unit,
                     pieces_per_box: selected.pieces_per_box ?? null,
                     notes: addNotes, cost_per_unit: selected.cost_per_unit, current_stock: selected.quantity,
+                    is_main: true,
                 }],
             }));
         }
@@ -340,6 +343,11 @@ export default function FoodItemForm({
 
     const updateIngQty  = (i, v) => setFormData(prev => ({ ...prev, ingredients: prev.ingredients.map((ing, idx) => idx === i ? { ...ing, quantity_required: parseFloat(v) || 0 } : ing) }));
     const updateIngUnit = (i, v) => setFormData(prev => ({ ...prev, ingredients: prev.ingredients.map((ing, idx) => idx === i ? { ...ing, unit: v } : ing) }));
+    const updateIngMain = (i, value) => setFormData(prev => ({ ...prev, ingredients: prev.ingredients.map((ing, idx) => idx === i ? { ...ing, is_main: value } : ing) }));
+
+    const visibleIngredientRows = formData.ingredients
+        .map((ing, idx) => ({ ing, idx }))
+        .filter(({ ing }) => showAllIngredients || Boolean(ing.is_main));
 
     const handleSubmit = async e => {
         e.preventDefault();
@@ -395,16 +403,18 @@ export default function FoodItemForm({
                 // Encode as [sizes:TALL:GRANDE:VENTI] in notes; use Tall qty as quantity_required
                 const merged = {};
                 for (const ing of formData.ingredients) {
-                    if (!merged[ing.id]) merged[ing.id] = { id: ing.id, unit: ing.unit, notes: ing.notes || '', tall: 0, grande: 0, venti: 0 };
+                    if (!merged[ing.id]) merged[ing.id] = { id: ing.id, unit: ing.unit, notes: ing.notes || '', tall: 0, grande: 0, venti: 0, is_main: false };
                     if (ing.portion === 'tall')   merged[ing.id].tall   = ing.quantity_required;
                     if (ing.portion === 'grande') merged[ing.id].grande = ing.quantity_required;
                     if (ing.portion === 'venti')  merged[ing.id].venti  = ing.quantity_required;
+                    merged[ing.id].is_main = merged[ing.id].is_main || Boolean(ing.is_main);
                 }
                 return Object.values(merged).map(m => ({
                     id: m.id,
                     quantity_required: m.tall,
                     unit: m.unit,
                     notes: `[sizes:${m.tall}:${m.grande}:${m.venti}] ${m.notes}`.trim(),
+                    is_main: Boolean(m.is_main),
                 }));
             }
 
@@ -412,19 +422,22 @@ export default function FoodItemForm({
                 return formData.ingredients.map(ing => ({
                     id: ing.id, quantity_required: ing.quantity_required,
                     unit: ing.unit, notes: ing.notes || '',
+                    is_main: Boolean(ing.is_main),
                 }));
             }
             const merged = {};
             for (const ing of formData.ingredients) {
-                if (!merged[ing.id]) merged[ing.id] = { id: ing.id, unit: ing.unit, notes: ing.notes || '', solo_qty: 0, whole_qty: 0 };
+                if (!merged[ing.id]) merged[ing.id] = { id: ing.id, unit: ing.unit, notes: ing.notes || '', solo_qty: 0, whole_qty: 0, is_main: false };
                 if (ing.portion === 'solo')       merged[ing.id].solo_qty  = ing.quantity_required;
                 else if (ing.portion === 'whole') merged[ing.id].whole_qty = ing.quantity_required;
+                merged[ing.id].is_main = merged[ing.id].is_main || Boolean(ing.is_main);
             }
             return Object.values(merged).map(m => ({
                 id: m.id,
                 quantity_required: m.solo_qty,
                 unit: m.unit,
                 notes: `[dual:${m.solo_qty}:${m.whole_qty}] ${m.notes}`.trim(),
+                is_main: Boolean(m.is_main),
             }));
         })();
         data.append('ingredients', JSON.stringify(ingredientsPayload));
@@ -671,12 +684,23 @@ export default function FoodItemForm({
                                     <span className="text-sm font-medium text-gray-700">Recipe Ingredients</span>
                                     {formData.ingredients.length > 0 && (
                                         <span className="text-xs bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">
-                                            {formData.ingredients.length}
+                                            {visibleIngredientRows.length}/{formData.ingredients.length}
                                         </span>
                                     )}
                                 </div>
                                 {formData.ingredients.length > 0 && (
                                     <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowAllIngredients(prev => !prev)}
+                                            className={`text-xs px-2.5 py-1 rounded-lg border transition-colors ${
+                                                showAllIngredients
+                                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            }`}
+                                        >
+                                            {showAllIngredients ? 'Show Main Only' : 'Show All'}
+                                        </button>
                                         <span className="text-xs text-gray-500 bg-white border border-gray-200 px-2.5 py-1 rounded-lg">
                                             Cost: <strong className="text-gray-700">₱{totalRecipeCost.toFixed(2)}</strong>
                                         </span>
@@ -880,9 +904,9 @@ export default function FoodItemForm({
                             </div>
 
                             {/* Ingredient list */}
-                            {formData.ingredients.length > 0 ? (
+                            {visibleIngredientRows.length > 0 ? (
                                 <div className="divide-y divide-gray-100 max-h-36 overflow-y-auto">
-                                    {formData.ingredients.map((ing, idx) => {
+                                    {visibleIngredientRows.map(({ ing, idx }) => {
                                         const stockUnit = ing.stock_unit ?? ing.unit;
                                         const conv = calcConversion(ing.quantity_required, ing.unit, stockUnit, ing.pieces_per_box);
                                         return (
@@ -896,6 +920,7 @@ export default function FoodItemForm({
                                                             {ing.portion === 'tall'   && <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-100 text-indigo-600">TALL</span>}
                                                             {ing.portion === 'grande' && <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-violet-100 text-violet-600">GRANDE</span>}
                                                             {ing.portion === 'venti'  && <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-purple-100 text-purple-700">VENTI</span>}
+                                                            {Boolean(ing.is_main) && <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-100 text-emerald-700">MAIN</span>}
                                                         </div>
                                                         <p className="text-[11px] text-gray-400 mt-0.5">
                                                             stored as <strong className="text-gray-500">{stockUnit}</strong>
@@ -914,6 +939,14 @@ export default function FoodItemForm({
                                                                 <option key={o.v} value={o.v}>{o.v}</option>
                                                             ))}
                                                         </select>
+                                                        <label className="flex items-center gap-1 text-[11px] text-gray-600 border border-gray-200 rounded-lg px-2 py-1 bg-white">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={Boolean(ing.is_main)}
+                                                                onChange={(e) => updateIngMain(idx, e.target.checked)}
+                                                            />
+                                                            Main
+                                                        </label>
                                                         <button type="button" onClick={() => removeIngredient(idx)}
                                                             className="w-7 h-7 flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
                                                             <Trash2 className="h-3.5 w-3.5" />
@@ -938,8 +971,17 @@ export default function FoodItemForm({
                                 </div>
                             ) : (
                                 <div className="px-4 py-5 text-center">
-                                    <p className="text-sm text-gray-400">No ingredients added yet.</p>
-                                    <p className="text-xs text-gray-300 mt-0.5">Search above to add one.</p>
+                                    {formData.ingredients.length > 0 && !showAllIngredients ? (
+                                        <>
+                                            <p className="text-sm text-gray-400">No main ingredients selected.</p>
+                                            <p className="text-xs text-gray-300 mt-0.5">Use "Show All" and toggle ingredients as Main.</p>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="text-sm text-gray-400">No ingredients added yet.</p>
+                                            <p className="text-xs text-gray-300 mt-0.5">Search above to add one.</p>
+                                        </>
+                                    )}
                                 </div>
                             )}
                         </div>

@@ -355,6 +355,12 @@ export default function SettingsPage({ auth, settings = {} }) {
             confirm: 'DELETE ORDERS',
         },
         {
+            action: 'reset-txn-count',
+            label: 'Reset Transaction Count',
+            desc: 'Resets the daily transaction sequence counter. Existing sales will be marked with RESET- prefix.',
+            confirm: 'RESET TXN COUNT',
+        },
+        {
             action: 'reset-demo',
             label: 'Reset to Factory Defaults',
             desc: 'Wipes all settings and restores factory defaults.',

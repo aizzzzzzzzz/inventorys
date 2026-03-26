@@ -122,6 +122,17 @@ class SettingsController extends Controller
                     \DB::table('sales')->delete();
                     return response()->json(['success' => true, 'message' => 'All orders deleted successfully.']);
 
+                case 'reset-txn-count':
+                    // Reset transaction sequence counter by clearing txn_date and txn_sequence
+                    \DB::table('sales')
+                        ->whereNotNull('txn_date')
+                        ->update([
+                            'txn_date' => null,
+                            'txn_sequence' => null,
+                            'txn_number' => \DB::raw('CONCAT("RESET-", id, "-", UNIX_TIMESTAMP())'),
+                        ]);
+                    return response()->json(['success' => true, 'message' => 'Transaction count reset successfully. All sales have been marked with RESET- prefix.']);
+
                 case 'reset-demo':
                     // Wipe all settings back to defaults
                     \DB::table('settings')->delete();

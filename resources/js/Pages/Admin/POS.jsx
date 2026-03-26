@@ -193,6 +193,35 @@ const CATEGORY_GROUPS = {
     ]
 };
 
+// Helper to get CSRF token
+const getCsrfToken = () => {
+  return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+};
+
+// Helper to refresh CSRF token
+const refreshCsrfToken = async () => {
+  try {
+    const response = await fetch('/csrf-token', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+      },
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const metaTag = document.querySelector('meta[name="csrf-token"]');
+      if (metaTag) {
+        metaTag.setAttribute('content', data.token);
+      }
+      return data.token;
+    }
+  } catch (error) {
+    console.error('Failed to refresh CSRF token:', error);
+  }
+  return null;
+};
+
 export default function POS({ 
     categories: initialCategories = [], 
     kitchenCategories: initialKitchenCategories = [],
@@ -477,7 +506,7 @@ export default function POS({
                         // Format order numbers for display
                         const formattedOrders = data.pending_orders.map(order => ({
                             ...order,
-                            display_order_number: order.order_number || `ORD-${String(order.id).padStart(5, '0')}`
+                            display_order_number: order.txn_number || order.order_number || `ORD-${String(order.id).padStart(5, '0')}`
                         }));
                         
                         // Check for newly ready orders
@@ -550,15 +579,23 @@ export default function POS({
         // Keep session alive — ping every 5 minutes so POS never auto-logs out
         const keepAlive = () => {
             fetch('/keep-alive', {
-                method: 'POST',
+                method: 'GET',
+                credentials: 'same-origin',
                 headers: {
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
                     'Accept': 'application/json',
                 },
             }).catch(() => {});
         };
         const keepAliveInterval = setInterval(keepAlive, 5 * 60 * 1000);
-        
+
+        // Refresh CSRF token every 10 minutes to prevent expiration
+        const refreshCsrf = () => {
+            refreshCsrfToken().then(token => {
+                if (token) console.log('POS CSRF token refreshed');
+            });
+        };
+        const csrfRefreshInterval = setInterval(refreshCsrf, 10 * 60 * 1000);
+
         const handleVisibilityChange = () => {
             setIsPollingActive(!document.hidden);
         };
@@ -1162,7 +1199,7 @@ export default function POS({
             is_personal: modalIsPersonal ? 1 : 0,
                 employee_discount_amount: finalTotals.employeeDiscount,
                 service_charge: finalTotals.serviceCharge,
-                payment_method_id: modalIsPersonal ? 5 : selectedPaymentMethod.id,
+                payment_method_id: modalIsPersonal ? 9 : selectedPaymentMethod.id,
                 subtotal: finalTotals.subtotal,
                 total_amount: finalTotals.total,  // 0 for personal orders
                 cash_received: selectedPaymentMethod?.name === 'Cash' ? Number(cashAmount) : null,
@@ -1171,15 +1208,17 @@ export default function POS({
                     : null,
             };
 
-        // FORCE ROOM NUMBER TO BE INCLUDED
-        console.log('SENDING ROOM NUMBER:', roomNumber);
+        // Log order data for debugging
         console.log('ORDER DATA:', orderData);
 
         router.post('/cashier/pos/orders', orderData, {
             onSuccess: (response) => {
                 // Format order number for display
                 const orderId = response.props.flash?.order_data?.order_id || Date.now();
-                const formattedOrderNumber = `ORD-${String(orderId).padStart(5, '0')}`;
+                const formattedOrderNumber =
+                    response.props.flash?.order_data?.txn_number ||
+                    response.props.flash?.order_data?.order_number ||
+                    `ORD-${String(orderId).padStart(5, '0')}`;
                 
                 const successData = {
                     orderId: formattedOrderNumber,
@@ -1222,22 +1261,35 @@ export default function POS({
     };
 
     // ============ ORDER COMPLETION ============
-    const completeOrder = (orderId) => {
+    const completeOrder = (orderId, retryAttempt = false) => {
         if (!window.confirm('Complete this order?')) return;
-        
+
         setProcessingOrder(orderId);
-        
+
         fetch(`/cashier/orders/${orderId}/complete`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                'X-CSRF-TOKEN': getCsrfToken(),
                 'Accept': 'application/json',
             },
         })
-        .then(res => res.json())
+        .then(res => {
+            // Handle CSRF expiration
+            if (res.status === 419 && !retryAttempt) {
+                return refreshCsrfToken().then(newToken => {
+                    if (newToken) {
+                        console.log('CSRF token refreshed, retrying complete...');
+                        setProcessingOrder(null);
+                        return completeOrder(orderId, true); // Retry with new token
+                    }
+                    return res.json();
+                });
+            }
+            return res.json();
+        })
         .then(data => {
-            if (data.success) {
+            if (data && data.success) {
                 showNotification(data.message || `Order #${orderId} completed`, 'success');
                 setPendingOrders(prev => prev.filter(order => order.id !== orderId));
                 setReadyOrderNotifications(prev => prev.filter(n => n.id !== orderId));
@@ -1262,7 +1314,7 @@ export default function POS({
         });
     };
 
-    const cancelOrder = (orderId) => {
+    const cancelOrder = (orderId, retryAttempt = false) => {
         if (!window.confirm('Cancel this order and restock ingredients?')) return;
 
         setProcessingOrder(orderId);
@@ -1271,13 +1323,26 @@ export default function POS({
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                'X-CSRF-TOKEN': getCsrfToken(),
                 'Accept': 'application/json',
             },
         })
-        .then(res => res.json())
+        .then(res => {
+            // Handle CSRF expiration
+            if (res.status === 419 && !retryAttempt) {
+                return refreshCsrfToken().then(newToken => {
+                    if (newToken) {
+                        console.log('CSRF token refreshed, retrying cancel...');
+                        setProcessingOrder(null);
+                        return cancelOrder(orderId, true); // Retry with new token
+                    }
+                    return res.json();
+                });
+            }
+            return res.json();
+        })
         .then(data => {
-            if (data.success) {
+            if (data && data.success) {
                 showNotification(data.message || `Order #${orderId} cancelled`, 'success');
                 setPendingOrders(prev => prev.filter(order => order.id !== orderId));
                 setReadyOrderNotifications(prev => prev.filter(n => n.id !== orderId));
@@ -1286,7 +1351,7 @@ export default function POS({
                     pendingReceiptRef.current = data.receipt;
                     setPendingReceipt(data.receipt);
                 }
-            } else {
+            } else if (data) {
                 showNotification(data.error || 'Failed to cancel order', 'error');
             }
             setProcessingOrder(null);
@@ -1443,7 +1508,7 @@ export default function POS({
                 // Format order numbers
                 const formattedOrders = orderData.pending_orders.map(order => ({
                     ...order,
-                    display_order_number: `ORD-${String(order.id).padStart(5, '0')}`
+                    display_order_number: order.txn_number || order.order_number || `ORD-${String(order.id).padStart(5, '0')}`
                 }));
                 setPendingOrders(formattedOrders);
             }

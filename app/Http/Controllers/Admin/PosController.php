@@ -16,6 +16,8 @@ use App\Models\PaymentMethod;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\Setting;
+use App\Services\TxnSequenceService;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +30,10 @@ class PosController extends Controller
 {
     use VATCalculations;
     private const LOW_STOCK_SERVING_THRESHOLD = 3;
+
+    public function __construct(
+        private TxnSequenceService $txnSequenceService
+    ) {}
 
     public function index(Request $request)
     {
@@ -72,6 +78,8 @@ class PosController extends Controller
                 $order->kitchen_status = $order->kitchen_status;
                 $order->payment_method_name = $order->paymentMethod ? $order->paymentMethod->name : null;
                 $order->room_number = $order->room_number ?? null;
+                $order->txn_number = $order->txn_number;
+                $order->order_number = $order->order_number;
                 
                 return $order;
             });
@@ -162,6 +170,8 @@ class PosController extends Controller
             
             $pendingOrders[] = [
                 'id' => $order->id,
+                'txn_number' => $order->txn_number,
+                'order_number' => $order->order_number,
                 'total_amount' => $order->total_amount,
                 'status' => $order->status,
                 'kitchen_status' => $order->kitchen_status,
@@ -264,8 +274,7 @@ class PosController extends Controller
 
         return $kitchenCategories->map(function ($category) {
             $items = $category->items->map(function ($item) use ($category) {
-                // Shared inventory — use combined pool for availability
-                $poolCode = 'combined';
+                $poolCode = $this->resolveKitchenItemPoolCode($item);
 
                 // Build inventory snapshot for kitchen items
                 $inventory = $this->buildKitchenItemInventorySnapshot($item, $poolCode);
@@ -311,7 +320,7 @@ class PosController extends Controller
     /**
      * Build inventory snapshot for kitchen items
      */
-    private function buildKitchenItemInventorySnapshot(KitchenItem $item, string $poolCode = 'combined', ?string $portion = null): array
+    private function buildKitchenItemInventorySnapshot(KitchenItem $item, string $poolCode = InventoryPool::KITCHEN, ?string $portion = null): array
     {
         if ($item->ingredients->isEmpty()) {
             return [
@@ -443,17 +452,38 @@ class PosController extends Controller
 
     private function resolveItemPoolCode(Item $item, ?Category $category = null): string
     {
-        // Shared inventory — always use combined pool for availability checks
-        return 'combined';
+        $poolCode = strtolower(trim((string) ($item->inventory_pool_code ?? '')));
+        if (in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)) {
+            return $poolCode;
+        }
+
+        $resolvedCategory = $category;
+        if (!$resolvedCategory && $item->relationLoaded('category')) {
+            $resolvedCategory = $item->category;
+        }
+        if (!$resolvedCategory && !empty($item->category_id)) {
+            $resolvedCategory = Category::find($item->category_id);
+        }
+
+        if ($resolvedCategory && (bool) $resolvedCategory->is_kitchen_category) {
+            return InventoryPool::KITCHEN;
+        }
+
+        return InventoryPool::RESTO;
+    }
+
+    private function resolveKitchenItemPoolCode(KitchenItem $item): string
+    {
+        $poolCode = strtolower(trim((string) ($item->inventory_pool_code ?? '')));
+        if (in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)) {
+            return $poolCode;
+        }
+
+        return InventoryPool::KITCHEN;
     }
 
     private function availableIngredientQuantityForPool($ingredient, string $poolCode): float
     {
-        // Shared inventory — sum all pools for combined, otherwise filter by pool
-        if ($poolCode === 'combined') {
-            return (float) $ingredient->stocks->sum('quantity');
-        }
-
         return (float) optional(
             $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
         )->quantity;
@@ -748,7 +778,9 @@ class PosController extends Controller
                 continue;
             }
 
-            $poolCode = 'combined';
+            $poolCode = $source === 'kitchen'
+                ? $this->resolveKitchenItemPoolCode($item)
+                : $this->resolveItemPoolCode($item, $item->category);
             $availability = $this->effectiveAvailabilityForMenuItem($item, $portion, $poolCode);
             $available = $availability['available'];
 
@@ -821,6 +853,8 @@ class PosController extends Controller
             
             $pendingOrders[] = [
                 'id' => $order->id,
+                'txn_number' => $order->txn_number,
+                'order_number' => $order->order_number,
                 'total_amount' => $order->total_amount,
                 'status' => $order->status,
                 'kitchen_status' => $order->kitchen_status,
@@ -928,7 +962,7 @@ class PosController extends Controller
                 'cash_received' => 'nullable|numeric|min:0',
                 'change_due' => 'nullable|numeric|min:0',
                 'employee_discount_amount' => 'nullable|numeric|min:0',
-                'payment_method_id' => $isPersonal ? 'required|integer' : $paymentMethodRule,
+                'payment_method_id' => $isPersonal ? 'nullable|integer' : $paymentMethodRule,
             ]);
 
             Log::info('POS order creation started', [
@@ -1046,7 +1080,7 @@ class PosController extends Controller
             Log::info('========== BEFORE SALE CREATE ==========');
             Log::info('room_number to save:', ['room_number' => $validated['room_number'] ?? null]);
 
-            $sale = Sale::create([
+            $sale = $this->createSaleWithDailyTxn([
                 'user_id' => Auth::id(),
                 'subtotal' => $subtotal,
                 'discount_amount' => $totalDiscount,
@@ -1116,8 +1150,29 @@ class PosController extends Controller
                     $saleItemData['item_id'] = $item['id'];
                     $saleItemData['kitchen_status'] = 'pending';
 
+                    // Items with menu_visibility='both' or 'kitchen' go to kitchen
+                    // Items with menu_visibility='resto' or 'both' go to resto kitchen (kitchen_resto role)
                     $itemVisibility = Item::where('id', $item['id'])->value('menu_visibility') ?? 'both';
-                    $saleItemData['kitchen_type'] = ($itemVisibility === 'kitchen') ? 'kitchen' : 'resto';
+                    
+                    // For 'both' visibility, we default to 'resto' kitchen_type
+                    // The KitchenOrderController's isKitchenSaleItemForRole method handles routing to both kitchens
+                    // based on the original item's menu_visibility
+                    if ($itemVisibility === 'kitchen') {
+                        $saleItemData['kitchen_type'] = 'kitchen';
+                    } elseif ($itemVisibility === 'resto') {
+                        $saleItemData['kitchen_type'] = 'resto';
+                    } else {
+                        // 'both' visibility - assign to both kitchens by defaulting to 'resto'
+                        // KitchenOrderController will show it in both views based on menu_visibility
+                        $saleItemData['kitchen_type'] = 'resto';
+                    }
+                    
+                    Log::info('POS Item kitchen routing', [
+                        'item_id' => $item['id'],
+                        'item_name' => $item['name'],
+                        'menu_visibility' => $itemVisibility,
+                        'assigned_kitchen_type' => $saleItemData['kitchen_type']
+                    ]);
                 }
 
                 $saleItem = SaleItem::create($saleItemData);
@@ -1192,7 +1247,8 @@ class PosController extends Controller
                     'order_id' => $sale->id,
                     'total' => $totalAmount,
                     'discount' => $totalDiscount,
-                    'order_number' => 'ORD-' . str_pad($sale->id, 6, '0', STR_PAD_LEFT),
+                    'order_number' => $sale->order_number,
+                    'txn_number' => $sale->txn_number,
                     'has_kitchen_items' => $hasKitchenItems,
                 ]
             ]);
@@ -1291,7 +1347,8 @@ class PosController extends Controller
             ]);
 
             $receiptData = [
-                'order_number'          => 'ORD-' . str_pad($order->id, 6, '0', STR_PAD_LEFT),
+                'order_number'          => $order->order_number,
+                'txn_number'            => $order->txn_number,
                 'created_at'            => $order->created_at->format('M d, Y h:i A'),
                 'status'                => 'cancelled',
                 'business_name'         => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
@@ -1551,7 +1608,8 @@ class PosController extends Controller
             // Build receipt data
             $receiptData = [
                 // Order info
-                'order_number'          => 'ORD-' . str_pad($order->id, 6, '0', STR_PAD_LEFT),
+                'order_number'          => $order->order_number,
+                'txn_number'            => $order->txn_number,
                 'created_at'            => $order->created_at->format('M d, Y h:i A'),
                 'status'                => $order->status,
                 // Business info
@@ -1656,7 +1714,8 @@ class PosController extends Controller
         return response()->json([
             'success' => true,
             'receipt' => [
-                'order_number'   => 'ORD-' . str_pad($order->id, 6, '0', STR_PAD_LEFT),
+                'order_number'   => $order->order_number,
+                'txn_number'     => $order->txn_number,
                 'created_at'     => $order->created_at->format('M d, Y h:i A'),
                 'status'         => $order->status,
                 'business_name'  => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
@@ -1711,8 +1770,12 @@ class PosController extends Controller
             }
 
             $portion = SaleItem::extractPortion($saleItem->special_instructions);
-            $poolCode = $saleItem->kitchen_item_id ? 'combined' : $this->resolveItemPoolCode($item);
-            $writePoolCode = $poolCode === 'combined' ? InventoryPool::RESTO : $poolCode;
+            $poolCode = $saleItem->kitchen_item_id
+                ? strtolower(trim((string) ($item->inventory_pool_code ?? InventoryPool::RESTO)))
+                : $this->resolveItemPoolCode($item);
+            $writePoolCode = in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)
+                ? $poolCode
+                : InventoryPool::RESTO;
             $poolId = (int) ($poolIdsByCode[$writePoolCode] ?? $defaultPoolId);
 
             foreach ($item->ingredients as $ingredient) {
@@ -1920,8 +1983,12 @@ class PosController extends Controller
             }
 
             $portion = SaleItem::extractPortion($saleItem->special_instructions);
-            $poolCode = $saleItem->kitchen_item_id ? 'combined' : $this->resolveItemPoolCode($item);
-            $writePoolCode = $poolCode === 'combined' ? InventoryPool::RESTO : $poolCode;
+            $poolCode = $saleItem->kitchen_item_id
+                ? strtolower(trim((string) ($item->inventory_pool_code ?? InventoryPool::RESTO)))
+                : $this->resolveItemPoolCode($item);
+            $writePoolCode = in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)
+                ? $poolCode
+                : InventoryPool::RESTO;
             $poolId = (int) ($poolIdsByCode[$writePoolCode] ?? $defaultPoolId);
 
             foreach ($item->ingredients as $ingredient) {
@@ -2230,5 +2297,45 @@ class PosController extends Controller
                 'status' => $session->status,
             ]
         ]);
+    }
+
+    private function buildDailyTxnData(): array
+    {
+        return $this->txnSequenceService->getNextSequence();
+    }
+
+    private function createSaleWithDailyTxn(array $attributes): Sale
+    {
+        $maxAttempts = 5;
+        $lastException = null;
+
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            try {
+                return DB::transaction(function () use ($attributes) {
+                    $txnData = $this->buildDailyTxnData();
+                    return Sale::create(array_merge($attributes, $txnData));
+                });
+            } catch (QueryException $e) {
+                $lastException = $e;
+
+                $message = strtolower((string) $e->getMessage());
+                $isUniqueConstraint = str_contains($message, 'sales_txn_number_unique')
+                    || str_contains($message, 'sales_txn_date_sequence_unique')
+                    || (string) $e->getCode() === '23000';
+
+                if (!$isUniqueConstraint || $attempt >= $maxAttempts) {
+                    throw $e;
+                }
+
+                Log::warning('Transaction number collision, retrying...', [
+                    'attempt' => $attempt,
+                    'max_attempts' => $maxAttempts,
+                ]);
+
+                usleep(50000); // 50ms delay before retry
+            }
+        }
+
+        throw $lastException ?? new \RuntimeException('Failed to allocate daily transaction number.');
     }
 }

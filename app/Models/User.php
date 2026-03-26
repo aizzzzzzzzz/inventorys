@@ -17,6 +17,8 @@ class User extends Authenticatable
     const ROLE_MANAGER = 'manager';
     const ROLE_RESTO = 'resto';
     const ROLE_KITCHEN = 'kitchen';
+    const ROLE_KITCHEN_RESTO = 'kitchen_resto';
+    const ROLE_CASHIER = 'cashier';
     const ROLE_CUSTOMER = 'customer';
 
     protected $fillable = [
@@ -71,6 +73,16 @@ class User extends Authenticatable
     public function isKitchen(): bool
     {
         return $this->role === self::ROLE_KITCHEN;
+    }
+
+    public function isKitchenResto(): bool
+    {
+        return $this->role === self::ROLE_KITCHEN_RESTO;
+    }
+
+    public function isCashier(): bool
+    {
+        return $this->role === self::ROLE_CASHIER;
     }
 
     public function isCustomer(): bool

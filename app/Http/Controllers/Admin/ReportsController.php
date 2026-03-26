@@ -79,6 +79,7 @@ class ReportsController extends Controller
 
                 return [
                     'id' => $sale->id,
+                    'txn_number' => $sale->txn_number,
                     'sale_date' => $sale->created_at->format('Y-m-d'),
                     'sale_time' => $sale->created_at->format('H:i:s'),
                     'customer_name' => $sale->customer_name ?: ($sale->customer?->name ?: 'Walk-in Customer'),

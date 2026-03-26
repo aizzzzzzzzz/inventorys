@@ -58,7 +58,7 @@ class KitchenItem extends Model
     public function ingredients()
     {
         return $this->belongsToMany(Ingredient::class, 'kitchen_item_ingredients')
-                    ->withPivot('quantity_required', 'unit', 'notes')
+                    ->withPivot('quantity_required', 'unit', 'notes', 'is_main')
                     ->withTimestamps();
     }
 

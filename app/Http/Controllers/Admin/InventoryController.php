@@ -9,6 +9,8 @@ use App\Models\IngredientStock;
 use App\Models\InventoryPool;
 use App\Models\InventoryTransaction;
 use App\Models\Item;
+use App\Models\StockCountBatch;
+use App\Models\StockCountBatchItem;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -133,6 +135,7 @@ class InventoryController extends Controller
                 'ingredients.*.quantity_required' => 'required|numeric|min:0.001',
                 'ingredients.*.unit' => 'nullable|string|max:20',
                 'ingredients.*.notes' => 'nullable|string|max:255',
+                'ingredients.*.is_main' => 'nullable|boolean',
             ]);
 
             // Pre-load ingredient stock units so we can always persist a pivot unit.
@@ -150,6 +153,7 @@ class InventoryController extends Controller
                     // unit when the caller omits it (means no conversion needed).
                     'unit' => $ingredient['unit'] ?? $ingredientUnits[$ingredient['id']] ?? null,
                     'notes' => $ingredient['notes'] ?? null,
+                    'is_main' => (bool) ($ingredient['is_main'] ?? false),
                 ];
             }
 
@@ -554,19 +558,38 @@ class InventoryController extends Controller
 
             $poolCode = $this->resolvePoolFromRequest($request);
             $validated = $request->validate([
+                'or_number' => 'required|string|max:64',
+                'count_date' => 'required|date',
+                'notes' => 'nullable|string|max:1000',
                 'updates' => 'required|array',
                 'updates.*.id' => 'required|exists:ingredients,id',
                 'updates.*.quantity' => 'required|numeric|min:0',
             ]);
 
+            $batch = StockCountBatch::create([
+                'inventory_pool_code' => $poolCode,
+                'or_number' => trim((string) $validated['or_number']),
+                'count_date' => $validated['count_date'],
+                'user_id' => auth()->id(),
+                'notes' => $validated['notes'] ?? null,
+            ]);
+
             foreach ($validated['updates'] as $update) {
                 $stock = $this->findOrCreateStock((int) $update['id'], $poolCode, true);
-                $oldQuantity = (float) $stock->quantity;
-                $newQuantity = (float) $update['quantity'];
-                $delta = $newQuantity - $oldQuantity;
+                $currentStock = (float) $stock->quantity;
+                $actualCountedStock = (float) $update['quantity'];
+                $delta = $actualCountedStock - $currentStock;
 
-                $stock->quantity = $newQuantity;
+                $stock->quantity = $actualCountedStock;
                 $stock->save();
+
+                StockCountBatchItem::create([
+                    'stock_count_batch_id' => $batch->id,
+                    'ingredient_id' => (int) $update['id'],
+                    'current_stock' => $currentStock,
+                    'actual_counted_stock' => $actualCountedStock,
+                    'variance' => $delta,
+                ]);
 
                 if (abs($delta) > 0) {
                     $this->logInventoryTransaction(
@@ -576,8 +599,13 @@ class InventoryController extends Controller
                         'manual_adjustment',
                         null,
                         null,
-                        null,
-                        ['source' => 'bulkUpdateStock']
+                        'Stock count adjustment',
+                        [
+                            'source' => 'bulkUpdateStock',
+                            'stock_count_batch_id' => $batch->id,
+                            'or_number' => $batch->or_number,
+                            'count_date' => $batch->count_date?->toDateString(),
+                        ]
                     );
                 }
             }
@@ -588,6 +616,7 @@ class InventoryController extends Controller
                 'success' => true,
                 'message' => 'Stock updated successfully!',
                 'pool' => $poolCode,
+                'stock_count_batch_id' => $batch->id,
                 'ingredients' => $this->serializedIngredients($poolCode, false),
             ]);
         } catch (\Exception $e) {
@@ -603,15 +632,41 @@ class InventoryController extends Controller
 
     private function availablePoolsForUser(Request $request): array
     {
-        // Shared inventory — all roles see the same combined pool
-        return ['combined'];
+        $role = strtolower((string) optional($request->user())->role);
+
+        if (in_array($role, ['admin', 'manager'], true)) {
+            return [InventoryPool::RESTO, InventoryPool::KITCHEN];
+        }
+
+        if ($role === 'kitchen') {
+            return [InventoryPool::KITCHEN];
+        }
+
+        if ($role === 'kitchen_resto') {
+            return [InventoryPool::RESTO];
+        }
+
+        return [InventoryPool::RESTO];
     }
 
     private function resolvePoolFromRequest(Request $request): string
     {
-        // Shared inventory — always use combined pool for reads
-        // Writes go to the 'resto' physical pool (shared single source of truth)
-        return 'combined';
+        $allowedPools = $this->availablePoolsForUser($request);
+        $requested = strtolower(trim((string) (
+            $request->get('pool')
+            ?? $request->get('inventory_pool_code')
+            ?? ''
+        )));
+
+        if ($requested === 'combined') {
+            $requested = '';
+        }
+
+        if ($requested !== '' && in_array($requested, $allowedPools, true)) {
+            return $requested;
+        }
+
+        return $allowedPools[0] ?? InventoryPool::RESTO;
     }
 
     private function serializedIngredients(string $poolCode, bool $withItems): array
@@ -624,21 +679,11 @@ class InventoryController extends Controller
 
         return $ingredients->map(function (Ingredient $ingredient) use ($poolCode) {
             $stocks = $ingredient->stocks;
-            $stock = null;
+            $stock = $stocks->first(fn ($s) => optional($s->pool)->code === $poolCode);
 
-            if ($poolCode !== 'combined') {
-                $stock = $stocks->first(fn ($s) => optional($s->pool)->code === $poolCode);
-            }
-
-            $quantity = $poolCode === 'combined'
-                ? (float) $stocks->sum('quantity')
-                : (float) optional($stock)->quantity;
-            $minStock = $poolCode === 'combined'
-                ? (float) $stocks->sum('min_stock')
-                : (float) optional($stock)->min_stock;
-            $costPerUnit = $poolCode === 'combined'
-                ? (float) ($stocks->avg('cost_per_unit') ?? $ingredient->cost_per_unit)
-                : (float) (optional($stock)->cost_per_unit ?? $ingredient->cost_per_unit);
+            $quantity = (float) optional($stock)->quantity;
+            $minStock = (float) optional($stock)->min_stock;
+            $costPerUnit = (float) (optional($stock)->cost_per_unit ?? $ingredient->cost_per_unit);
 
             return [
                 'id' => $ingredient->id,
@@ -656,10 +701,6 @@ class InventoryController extends Controller
 
     private function availableQuantityForIngredient(Ingredient $ingredient, string $poolCode): float
     {
-        if ($poolCode === 'combined') {
-            return (float) $ingredient->stocks->sum('quantity');
-        }
-
         return (float) optional(
             $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
         )->quantity;
@@ -711,9 +752,9 @@ class InventoryController extends Controller
 
     private function findOrCreateStock(int $ingredientId, string $poolCode, bool $lockForUpdate = false): IngredientStock
     {
-        // Shared inventory — combined pool reads sum all pools, but writes go to the single 'resto' pool
-        $writePoolCode = ($poolCode === 'combined') ? 'resto' : $poolCode;
-        $poolId = InventoryPool::where('code', $writePoolCode)->value('id');
+        $poolId = InventoryPool::where('code', $poolCode)->value('id')
+            ?? InventoryPool::where('code', InventoryPool::RESTO)->value('id')
+            ?? InventoryPool::query()->value('id');
 
         $query = IngredientStock::where('ingredient_id', $ingredientId)
             ->where('inventory_pool_id', $poolId);
@@ -744,8 +785,8 @@ class InventoryController extends Controller
         string $targetPoolCode
     ): void
     {
-        // Shared inventory — create a single stock entry in the shared 'resto' pool
-        $sharedPool = InventoryPool::where('code', 'resto')->first()
+        $sharedPool = InventoryPool::where('code', $targetPoolCode)->first()
+            ?? InventoryPool::where('code', InventoryPool::RESTO)->first()
             ?? InventoryPool::first();
 
         if (!$sharedPool) return;

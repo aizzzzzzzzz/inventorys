@@ -39,6 +39,9 @@ class Sale extends Model
         'vat_exempt_total',
         'zero_rated_total',
         'vat_amount',
+        'txn_date',
+        'txn_sequence',
+        'txn_number',
     ];
 
     protected $casts = [
@@ -56,6 +59,8 @@ class Sale extends Model
         'vat_exempt_total' => 'decimal:2',
         'zero_rated_total' => 'decimal:2',
         'vat_amount' => 'decimal:2',
+        'txn_date' => 'date',
+        'txn_sequence' => 'integer',
     ];
 
     // ========== RELATIONSHIPS ==========
@@ -119,5 +124,22 @@ class Sale extends Model
     public function getOrderNumberAttribute()
     {
         return 'ORD-' . str_pad($this->id, 6, '0', STR_PAD_LEFT);
+    }
+
+    public function getTxnNumberAttribute($value)
+    {
+        if (!empty($value)) {
+            return $value;
+        }
+
+        if (!$this->txn_date || !$this->txn_sequence) {
+            return null;
+        }
+
+        return sprintf(
+            'TXN-%s-%03d',
+            $this->txn_date->format('Ymd'),
+            (int) $this->txn_sequence
+        );
     }
 }

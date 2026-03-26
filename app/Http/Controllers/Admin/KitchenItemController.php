@@ -130,8 +130,7 @@ class KitchenItemController extends Controller
             }
 
             $validated['has_sizes'] = filter_var($request->input('has_sizes', false), FILTER_VALIDATE_BOOLEAN);
-            // Use combined pool (shared inventory) not kitchen-only
-            $validated['inventory_pool_code'] = 'combined';
+            $validated['inventory_pool_code'] = $this->resolvePoolForRequest($request);
 
             $item = KitchenItem::create($validated);
 
@@ -149,6 +148,7 @@ class KitchenItemController extends Controller
                             'quantity_required' => $ing['quantity_required'] ?? 0,
                             'unit' => $ing['unit'] ?? 'unit',
                             'notes' => $ing['notes'] ?? null,
+                            'is_main' => (bool) ($ing['is_main'] ?? false),
                         ];
                     }
                 }
@@ -240,8 +240,7 @@ class KitchenItemController extends Controller
             $validated['pricing_type'] = $validated['pricing_type'] ?? $item->pricing_type ?? 'single';
             $validated['has_recipe'] = isset($validated['has_recipe']) ? (bool)$validated['has_recipe'] : $item->has_recipe ?? false;
             $validated['has_sizes']  = filter_var($request->input('has_sizes', $item->has_sizes ?? false), FILTER_VALIDATE_BOOLEAN);
-            // Use combined pool (shared inventory)
-            $validated['inventory_pool_code'] = 'combined';
+            $validated['inventory_pool_code'] = $this->resolvePoolForRequest($request, $item);
             
             // Set price based on pricing type
             if (($validated['pricing_type'] ?? 'single') === 'dual') {
@@ -278,6 +277,7 @@ class KitchenItemController extends Controller
                             'quantity_required' => $ing['quantity_required'] ?? 0,
                             'unit' => $ing['unit'] ?? 'unit',
                             'notes' => $ing['notes'] ?? null,
+                            'is_main' => (bool) ($ing['is_main'] ?? false),
                         ];
                     }
                 }
@@ -510,7 +510,7 @@ class KitchenItemController extends Controller
         $item->loadMissing(['category', 'ingredients.stocks.pool']);
         
         // Build inventory snapshot for kitchen items
-        $poolCode = $item->inventory_pool_code ?? InventoryPool::KITCHEN;
+        $poolCode = $this->sanitizePoolCode($item->inventory_pool_code, InventoryPool::KITCHEN);
         $inventory = $this->buildInventorySnapshot($item, $poolCode);
         
         return [
@@ -545,8 +545,43 @@ class KitchenItemController extends Controller
      */
     private function availableIngredientQuantityForPool($ingredient, string $poolCode): float
     {
-        // Shared inventory — always sum all pools (combined)
-        return (float) $ingredient->stocks->sum('quantity');
+        return (float) optional(
+            $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
+        )->quantity;
+    }
+
+    private function resolvePoolForRequest(Request $request, ?KitchenItem $item = null): string
+    {
+        $role = strtolower((string) optional($request->user())->role);
+        $requested = $this->sanitizePoolCode($request->input('inventory_pool_code'));
+
+        if (in_array($role, ['admin', 'manager'], true)) {
+            if ($requested !== null) {
+                return $requested;
+            }
+
+            if ($item) {
+                return $this->sanitizePoolCode($item->inventory_pool_code, InventoryPool::KITCHEN);
+            }
+
+            return InventoryPool::KITCHEN;
+        }
+
+        if ($role === 'kitchen_resto') {
+            return InventoryPool::RESTO;
+        }
+
+        return InventoryPool::KITCHEN;
+    }
+
+    private function sanitizePoolCode(?string $poolCode, ?string $fallback = null): ?string
+    {
+        $normalized = strtolower(trim((string) $poolCode));
+        if (in_array($normalized, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)) {
+            return $normalized;
+        }
+
+        return $fallback;
     }
 
     /**
@@ -711,7 +746,14 @@ class KitchenItemController extends Controller
         $unit     = $ing->pivot->unit ?? $ing->unit;
         $cost     = (float)$ing->cost_per_unit;
         $stock    = $this->availableIngredientQuantityForPool($ing, $poolCode);
-        $base     = ['id'=>$ing->id,'name'=>$ing->name,'unit'=>$unit,'cost_per_unit'=>$cost,'quantity'=>$stock];
+        $base     = [
+            'id'=>$ing->id,
+            'name'=>$ing->name,
+            'unit'=>$unit,
+            'cost_per_unit'=>$cost,
+            'quantity'=>$stock,
+            'is_main' => (bool) ($ing->pivot->is_main ?? false),
+        ];
 
         if (preg_match('/^\\[dual:([\\d.]+):([\\d.]+)\\]\\s*/', $notes, $m)) {
             $cleanNotes = preg_replace('/^\\[dual:[\\d.]+:[\\d.]+\\]\\s*/', '', $notes);

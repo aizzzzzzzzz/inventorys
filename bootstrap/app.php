@@ -19,6 +19,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Add middleware aliases
         $middleware->alias([
             'role' => \App\Http\Middleware\CheckRole::class,
+            'extend.session' => \App\Http\Middleware\ExtendSessionForKitchenCashier::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

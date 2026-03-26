@@ -197,6 +197,8 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
 
         // Usage Report export (CSV)
         Route::get('/reports/export-usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportUsageCsv'])->name('reports.export-usage');
+        Route::get('/reports/export-stock-template', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportStockCountTemplateCsv'])->name('reports.export-stock-template');
+        Route::get('/reports/export-stock-final/{batchId}', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportFinalizedStockCountCsv'])->name('reports.export-stock-final');
 
         // Migration
         Route::post('/migrate-items', [InventoryController::class, 'migrateItems'])->name('migrate-items');
@@ -204,7 +206,7 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
 });
 
 // Cashier routes
-Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->prefix('cashier')->group(function () {
+Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'extend.session'])->prefix('cashier')->group(function () {
     // Redirect cashier root to POS (their main working screen)
     Route::get('/', function () {
         return redirect('/cashier/pos');
@@ -214,13 +216,13 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->pre
     Route::get('/dashboard', function () {
         return redirect('/cashier/pos');
     })->name('cashier.dashboard');
-    
+
     // Cash Session Management Routes
     Route::get('/cash-session/current', [CashSessionController::class, 'current'])->name('cashier.cash-session.current');
     Route::post('/cash-session/open', [CashSessionController::class, 'open'])->name('cashier.cash-session.open');
     Route::post('/cash-session/close', [CashSessionController::class, 'close'])->name('cashier.cash-session.close');
     Route::post('/cash-session/override', [CashSessionController::class, 'override'])->name('cashier.cash-session.override');
-    
+
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');
     Route::post('/orders/{order}/pay', [PosController::class, 'markAsPaid'])->name('cashier.orders.pay');
@@ -228,7 +230,7 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->pre
     Route::post('/orders/{order}/preparing', [PosController::class, 'markAsPreparing'])->name('cashier.orders.preparing');
     Route::post('/orders/{order}/complete', [PosController::class, 'complete'])->name('cashier.orders.complete');
     Route::post('/orders/{order}/cancel', [PosController::class, 'cancel'])->name('cashier.orders.cancel');
-    
+
     Route::get('/pos/menu-updates', [PosController::class, 'getMenuUpdates'])->name('cashier.pos.menu-updates');
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('cashier.pos.order-updates');
     Route::get('/pos/menu-data', [PosController::class, 'getMenuData'])->name('cashier.pos.menu-data');
@@ -237,14 +239,14 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager'])->pre
 
 // ==================== KITCHEN ROUTES ====================
 // Kitchen staff and administrators can access the kitchen display
-Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager', 'extend.session'])->prefix('admin')->name('admin.')->group(function () {
     Route::prefix('kitchen')->name('kitchen.')->group(function () {
         // Main kitchen display - NOW USING THE CORRECT CONTROLLER
         Route::get('/', [KitchenOrderController::class, 'index'])->name('index');
-        
+
         // Polling and real-time
         Route::get('/check-new', [KitchenOrderController::class, 'checkNewOrders'])->name('check-new');
-        
+
         // Kitchen actions
         Route::post('/orders/{order}/start', [KitchenOrderController::class, 'startPreparing'])->name('start');
         Route::post('/orders/{order}/ready', [KitchenOrderController::class, 'markReady'])->name('ready');
@@ -266,14 +268,14 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
 
 // ==================== RESTO ORDER MONITOR ROUTES ====================
 // Resto staff, cashier, and administrators can access the resto order monitor (Clean Kitchen)
-Route::middleware(['auth', 'verified', 'role:resto,cashier,kitchen_resto,admin,manager'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'verified', 'role:resto,cashier,kitchen_resto,admin,manager', 'extend.session'])->prefix('admin')->name('admin.')->group(function () {
     Route::prefix('resto')->name('resto.')->group(function () {
         // Main resto order monitor
         Route::get('/', [RestoOrderController::class, 'index'])->name('index');
-        
+
         // Polling for new orders
         Route::get('/check-new', [RestoOrderController::class, 'checkNewOrders'])->name('check-new');
-        
+
         // Order status updates
         Route::post('/orders/{order}/start', [RestoOrderController::class, 'startPreparing'])->name('start');
         Route::post('/orders/{order}/ready', [RestoOrderController::class, 'markReady'])->name('ready');
@@ -289,6 +291,12 @@ Route::middleware(['auth', 'verified', 'role:customer'])->group(function () {
 });
 
 // Session keep-alive — POS and Kitchen ping this every 5 min to prevent auto-logout
-Route::middleware(['auth'])->post('/keep-alive', function () {
-    return response()->json(['alive' => true]);
+// Using GET to avoid CSRF issues
+Route::middleware(['auth'])->get('/keep-alive', function () {
+    return response()->json(['alive' => true, 'timestamp' => now()->timestamp]);
 })->name('keep-alive');
+
+// CSRF token refresh endpoint - get fresh token without reloading page
+Route::middleware(['auth'])->get('/csrf-token', function () {
+    return response()->json(['token' => csrf_token()]);
+})->name('csrf-token');

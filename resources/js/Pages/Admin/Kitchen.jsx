@@ -52,8 +52,37 @@ import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isToday, isSameDay } from 'date-fns';
 import { nowPH, formatPHTime, toDate } from '@/utils/phTime';
 
-export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, stats = {} }) {
-  const [activeTab, setActiveTab] = useState('pending');
+// Helper to get CSRF token
+const getCsrfToken = () => {
+  return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+};
+
+// Helper to refresh CSRF token
+const refreshCsrfToken = async () => {
+  try {
+    const response = await fetch('/csrf-token', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+      },
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const metaTag = document.querySelector('meta[name="csrf-token"]');
+      if (metaTag) {
+        metaTag.setAttribute('content', data.token);
+      }
+      return data.token;
+    }
+  } catch (error) {
+    console.error('Failed to refresh CSRF token:', error);
+  }
+  return null;
+};
+
+export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, stats = {}, userRole = 'admin' }) {
+  const [activeTab, setActiveTab] = useState('in_progress');
   const [notification, setNotification] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [audioSystemReady, setAudioSystemReady] = useState(false);
@@ -71,9 +100,14 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   const [connectionStatus, setConnectionStatus] = useState('connected');
   const [showControlPanel, setShowControlPanel] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
-  
+
   // Unified confirmation modal state
   const [confirmModal, setConfirmModal] = useState({ show: false, orderId: null, action: null, message: '' });
+
+  // Determine if user is admin (can see both kitchens)
+  const isAdmin = userRole === 'admin' || userRole === 'cashier' || userRole === 'owner';
+  const isRestoKitchen = userRole === 'kitchen_resto';
+  const isFoodKitchen = userRole === 'kitchen';
   
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -184,8 +218,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   // Get current orders based on active tab
   const getCurrentOrders = () => {
     switch(activeTab) {
-      case 'pending': return pendingOrders;
-      case 'preparing': return preparingOrders;
+      case 'in_progress': return [...pendingOrders, ...preparingOrders];
       case 'ready': return readyOrders;
       case 'completed': return completedOrders;
       default: return [];
@@ -362,7 +395,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
         headers: {
           'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content'),
+          'X-CSRF-TOKEN': getCsrfToken(),
         },
       });
       
@@ -470,17 +503,26 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     // Keep session alive — ping every 5 minutes so Kitchen never auto-logs out
     const keepAlive = () => {
       fetch('/keep-alive', {
-        method: 'POST',
+        method: 'GET',
+        credentials: 'same-origin',
         headers: {
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
           'Accept': 'application/json',
         },
       }).catch(() => {});
     };
     const keepAliveInterval = setInterval(keepAlive, 5 * 60 * 1000);
 
+    // Refresh CSRF token every 10 minutes to prevent expiration
+    const refreshCsrf = () => {
+      refreshCsrfToken().then(token => {
+        if (token) console.log('CSRF token refreshed automatically');
+      });
+    };
+    const csrfRefreshInterval = setInterval(refreshCsrf, 10 * 60 * 1000);
+
     return () => {
       clearInterval(keepAliveInterval);
+      clearInterval(csrfRefreshInterval);
       if (alarmStopTimerRef.current) clearTimeout(alarmStopTimerRef.current);
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
     };
@@ -566,40 +608,49 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   };
 
   // Unified function to update order status
-  const updateOrderStatus = async (orderId, action) => {
+  const updateOrderStatus = async (orderId, action, retryAttempt = false) => {
     setProcessingOrder(orderId);
-    
+
     const endpoint = action === 'start' ? 'start' : 'ready';
-    const successMessage = action === 'start' 
+    const successMessage = action === 'start'
       ? { title: '✅ Started', message: `Order #${orderId} is now preparing` }
       : { title: '✅ Ready for Pickup', message: `Order #${orderId} is ready for pickup` };
     const newStatus = action === 'start' ? 'preparing' : 'ready';
-    
+
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout
-      
+
       const response = await fetch(`/admin/kitchen/orders/${orderId}/${endpoint}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content'),
+          'X-CSRF-TOKEN': getCsrfToken(),
           'Accept': 'application/json'
         },
         signal: controller.signal
       });
-      
+
       clearTimeout(timeoutId);
-      
+
       // Check response status first
       if (!response.ok) {
         if (response.status === 419) {
+          // CSRF token expired - refresh and retry once
+          if (!retryAttempt) {
+            const newToken = await refreshCsrfToken();
+            if (newToken) {
+              console.log('CSRF token refreshed, retrying...');
+              setProcessingOrder(null);
+              return updateOrderStatus(orderId, action, true); // Retry with new token
+            }
+          }
           showNotification('⚠️ Session Expired', 'Please refresh the page and try again', 'error');
           return;
         }
         throw new Error(`Server error (${response.status})`);
       }
-      
+
       // Only try to parse JSON if response is valid
       let data;
       try {
@@ -609,7 +660,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
         showNotification('⚠️ Error', 'Invalid server response', 'error');
         return;
       }
-      
+
       if (data.success) {
         setKitchenOrders(prev => prev.map(order => {
           if (order.id !== orderId) return order;
@@ -742,7 +793,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     return order?.payment_method_name === 'Hotel' || order?.is_hotel === true;
   };
 
-  const OrderCard = ({ order }) => {
+  const OrderCard = ({ order, filterType = null }) => {
     const [expanded, setExpanded] = useState(false);
 
     if (!order) return null;
@@ -750,7 +801,12 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
       order.items = [];
     }
 
-    const itemSummary = order.items.map(i => `${i.quantity}x ${i.name}`).join(', ');
+    // Filter items by kitchen_type if filterType is specified
+    const filteredItems = filterType
+      ? order.items.filter(item => item.kitchen_type === filterType)
+      : order.items;
+
+    const itemSummary = filteredItems.map(i => `${i.quantity}x ${i.name}`).join(', ');
 
     return (
       <div
@@ -765,7 +821,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
         {/* Compact header row */}
         <div className={`px-3 py-2.5 ${getStatusColor(getLocalStatus(order))} flex items-center gap-2`}>
           <div className="flex items-center gap-1.5 flex-1 min-w-0">
-            <span className="font-bold text-white text-sm whitespace-nowrap">{order.order_number}</span>
+            <span className="font-bold text-white text-sm whitespace-nowrap">{order.txn_number || order.order_number}</span>
             <span className="px-1.5 py-0.5 text-xs rounded-full bg-white/20 text-white capitalize whitespace-nowrap">
               {order.order_type?.replace('_', ' ') || 'Takeout'}
             </span>
@@ -825,7 +881,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
         <div className="px-3 py-1.5 flex items-center gap-2 bg-gray-50 border-b border-gray-100">
           <ChefHat className="w-3.5 h-3.5 text-gray-400 shrink-0" />
           <span className="text-xs text-gray-600 truncate">
-            <span className="font-medium text-gray-700">{order.items.length} item{order.items.length !== 1 ? 's' : ''}:</span>{' '}
+            <span className="font-medium text-gray-700">{filteredItems.length} item{filteredItems.length !== 1 ? 's' : ''}:</span>{' '}
             {itemSummary || 'No items'}
           </span>
         </div>
@@ -833,11 +889,11 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
         {/* Collapsible item details */}
         {expanded && (
           <div className="px-3 py-2.5">
-            {order.items.length === 0 ? (
+            {filteredItems.length === 0 ? (
               <div className="text-center py-4 text-gray-400 text-sm bg-gray-50 rounded-lg">No kitchen items</div>
             ) : (
               <div className="flex flex-col gap-1.5">
-                {order.items.map((item) => (
+                {filteredItems.map((item) => (
                   <div
                     key={item.id}
                     className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
@@ -1136,61 +1192,27 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
           <div className="mb-6 border-b border-gray-200">
             <div className="flex space-x-1">
               <button
-                onClick={() => setActiveTab('pending')}
+                onClick={() => setActiveTab('in_progress')}
                 className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
-                  activeTab === 'pending' 
-                    ? 'border-red-600 text-red-600' 
-                    : 'border-transparent text-gray-600 hover:text-gray-900'
-                }`}
-              >
-                <AlertOctagon className="w-4 h-4" />
-                Pending
-                {pendingOrders.length > 0 && (
-                  <span className="px-2 py-0.5 text-xs rounded-full bg-red-100 text-red-800">
-                    {pendingOrders.length}
-                  </span>
-                )}
-              </button>
-              
-              <button
-                onClick={() => setActiveTab('preparing')}
-                className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
-                  activeTab === 'preparing' 
-                    ? 'border-yellow-600 text-yellow-600' 
+                  activeTab === 'in_progress'
+                    ? 'border-amber-600 text-amber-600'
                     : 'border-transparent text-gray-600 hover:text-gray-900'
                 }`}
               >
                 <Construction className="w-4 h-4" />
-                Preparing
-                {preparingOrders.length > 0 && (
-                  <span className="px-2 py-0.5 text-xs rounded-full bg-yellow-100 text-yellow-800">
-                    {preparingOrders.length}
+                In Progress
+                {(pendingOrders.length + preparingOrders.length + readyOrders.length) > 0 && (
+                  <span className="px-2 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800">
+                    {pendingOrders.length + preparingOrders.length + readyOrders.length}
                   </span>
                 )}
               </button>
-              
-              <button
-                onClick={() => setActiveTab('ready')}
-                className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
-                  activeTab === 'ready' 
-                    ? 'border-blue-600 text-blue-600' 
-                    : 'border-transparent text-gray-600 hover:text-gray-900'
-                }`}
-              >
-                <Package className="w-4 h-4" />
-                Ready
-                {readyOrders.length > 0 && (
-                  <span className="px-2 py-0.5 text-xs rounded-full bg-blue-100 text-blue-800">
-                    {readyOrders.length}
-                  </span>
-                )}
-              </button>
-              
+
               <button
                 onClick={() => setActiveTab('completed')}
                 className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
-                  activeTab === 'completed' 
-                    ? 'border-green-600 text-green-600' 
+                  activeTab === 'completed'
+                    ? 'border-green-600 text-green-600'
                     : 'border-transparent text-gray-600 hover:text-gray-900'
                 }`}
               >
@@ -1207,132 +1229,298 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
           {/* CONTENT SECTIONS */}
           <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6">
-            {activeTab === 'pending' && (
-              <div>
-                <div className="flex justify-between items-center mb-3">
-                  <div>
-                    <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                      <AlertOctagon className="w-5 h-5 text-red-500" />
-                      Pending Orders
-                    </h2>
-                    <p className="text-sm text-gray-500 mt-1">
-                      {getDateRangeDisplay()} • {pendingOrders.length} order{pendingOrders.length !== 1 ? 's' : ''}
-                    </p>
-                  </div>
-                  {pendingOrders.length > 0 && dateFilter === 'today' && (
-                    <button
-                      onClick={() => {
-                        if (confirm('Start preparing ALL pending orders?')) {
-                          stopAlarm();
-                          pendingOrders.forEach(order => order && updateOrderStatus(order.id, 'start'));
-                        }
-                      }}
-                      className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center gap-2 transition-colors shadow-sm"
-                    >
-                      <Play className="w-4 h-4" />
-                      Start All ({pendingOrders.length})
-                    </button>
-                  )}
-                </div>
-                
-                {pendingOrders.length === 0 ? (
-                  <div className="text-center py-16">
-                    <div className="inline-flex p-4 bg-red-100 rounded-full mb-4">
-                      <AlertOctagon className="w-12 h-12 text-red-600" />
-                    </div>
-                    <h3 className="text-lg font-medium text-gray-900 mb-2">No pending orders</h3>
-                    <p className="text-gray-500">
-                      {dateFilter === 'today' 
-                        ? 'New kitchen orders will appear here automatically'
-                        : `No pending orders for ${getDateRangeDisplay()}`}
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                      {currentOrders.map(order => (
-                        <OrderCard key={order.id} order={order} />
-                      ))}
-                    </div>
-                    <Pagination />
-                  </>
-                )}
-              </div>
-            )}
+            {activeTab === 'in_progress' && (
+              isAdmin ? (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Resto Kitchen Section (Left Column) */}
+                    <section className="bg-gradient-to-b from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200 flex flex-col">
+                      <div className="flex justify-between items-center mb-4 pb-3 border-b border-blue-200 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <Coffee className="w-6 h-6 text-blue-600" />
+                          <div>
+                            <h3 className="text-lg font-bold text-gray-900">Resto Kitchen</h3>
+                            <p className="text-xs text-gray-600">Beverages • Coffee • Drinks</p>
+                          </div>
+                        </div>
+                      </div>
 
-            {activeTab === 'preparing' && (
-              <div>
-                <div className="mb-3">
-                  <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                    <Construction className="w-5 h-5 text-yellow-500" />
-                    Preparing Orders
-                  </h2>
-                  <p className="text-sm text-gray-500 mt-1">
-                    {getDateRangeDisplay()} • {preparingOrders.length} order{preparingOrders.length !== 1 ? 's' : ''}
-                  </p>
-                </div>
-                
-                {preparingOrders.length === 0 ? (
-                  <div className="text-center py-16">
-                    <div className="inline-flex p-4 bg-yellow-100 rounded-full mb-4">
-                      <Construction className="w-12 h-12 text-yellow-600" />
-                    </div>
-                    <h3 className="text-lg font-medium text-gray-900 mb-2">No orders being prepared</h3>
-                    <p className="text-gray-500">
-                      {dateFilter === 'today'
-                        ? 'Start preparing pending orders to see them here'
-                        : `No preparing orders for ${getDateRangeDisplay()}`}
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                      {currentOrders.map(order => (
-                        <OrderCard key={order.id} order={order} />
-                      ))}
-                    </div>
-                    <Pagination />
-                  </>
-                )}
-              </div>
-            )}
+                      {/* Resto Orders - Scrollable */}
+                      <div className="flex-1 overflow-y-auto max-h-[calc(100vh-380px)] pr-3">
+                        <div className="grid grid-cols-3 gap-4">
+                          {/* Resto Pending */}
+                          <div className="bg-red-50/80 rounded-xl p-3 border border-red-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-red-200 sticky top-0 bg-red-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-red-100 rounded-lg">
+                                <AlertOctagon className="w-4 h-4 text-red-600" />
+                              </div>
+                              <span className="text-sm font-bold text-red-700">Pending</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-red-200 text-red-800 rounded-full">
+                                {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length}
+                              </span>
+                            </div>
+                            {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-red-400 italic py-8">
+                                No pending orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="resto" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
 
-            {activeTab === 'ready' && (
-              <div>
-                <div className="mb-3">
-                  <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                    <Package className="w-5 h-5 text-blue-500" />
-                    Ready to Pickup Orders
-                  </h2>
-                  <p className="text-sm text-gray-500 mt-1">
-                    {getDateRangeDisplay()} • {readyOrders.length} order{readyOrders.length !== 1 ? 's' : ''}
-                  </p>
-                </div>
-                
-                {readyOrders.length === 0 ? (
-                  <div className="text-center py-16">
-                    <div className="inline-flex p-4 bg-blue-100 rounded-full mb-4">
-                      <Package className="w-12 h-12 text-blue-600" />
-                    </div>
-                    <h3 className="text-lg font-medium text-gray-900 mb-2">No ready orders</h3>
-                    <p className="text-gray-500">
-                      {dateFilter === 'today'
-                        ? 'Orders marked as ready will appear here'
-                        : `No ready orders for ${getDateRangeDisplay()}`}
-                    </p>
+                          {/* Resto Preparing */}
+                          <div className="bg-amber-50/80 rounded-xl p-3 border border-amber-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-amber-200 sticky top-0 bg-amber-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-amber-100 rounded-lg">
+                                <Construction className="w-4 h-4 text-amber-600" />
+                              </div>
+                              <span className="text-sm font-bold text-amber-700">Preparing</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-amber-200 text-amber-800 rounded-full">
+                                {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length}
+                              </span>
+                            </div>
+                            {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-amber-400 italic py-8">
+                                No preparing orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="resto" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Resto Ready */}
+                          <div className="bg-emerald-50/80 rounded-xl p-3 border border-emerald-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-emerald-200 sticky top-0 bg-emerald-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-emerald-100 rounded-lg">
+                                <Package className="w-4 h-4 text-emerald-600" />
+                              </div>
+                              <span className="text-sm font-bold text-emerald-700">Ready</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-emerald-200 text-emerald-800 rounded-full">
+                                {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length}
+                              </span>
+                            </div>
+                            {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-emerald-400 italic py-8">
+                                No ready orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'resto')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="resto" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
+                    {/* Kitchen Section (Right Column - Food) */}
+                    <section className="bg-gradient-to-b from-orange-50 to-amber-50 rounded-xl p-4 border border-orange-200 flex flex-col">
+                      <div className="flex justify-between items-center mb-4 pb-3 border-b border-orange-200 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <ChefHat className="w-6 h-6 text-orange-600" />
+                          <div>
+                            <h3 className="text-lg font-bold text-gray-900">Kitchen</h3>
+                            <p className="text-xs text-gray-600">Food • Main Dishes • Appetizers</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Kitchen Orders - Scrollable */}
+                      <div className="flex-1 overflow-y-auto max-h-[calc(100vh-380px)] pr-3">
+                        <div className="grid grid-cols-3 gap-4">
+                          {/* Kitchen Pending */}
+                          <div className="bg-red-50/80 rounded-xl p-3 border border-red-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-red-200 sticky top-0 bg-red-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-red-100 rounded-lg">
+                                <AlertOctagon className="w-4 h-4 text-red-600" />
+                              </div>
+                              <span className="text-sm font-bold text-red-700">Pending</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-red-200 text-red-800 rounded-full">
+                                {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length}
+                              </span>
+                            </div>
+                            {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-red-400 italic py-8">
+                                No pending orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {pendingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="kitchen" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Kitchen Preparing */}
+                          <div className="bg-amber-50/80 rounded-xl p-3 border border-amber-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-amber-200 sticky top-0 bg-amber-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-amber-100 rounded-lg">
+                                <Construction className="w-4 h-4 text-amber-600" />
+                              </div>
+                              <span className="text-sm font-bold text-amber-700">Preparing</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-amber-200 text-amber-800 rounded-full">
+                                {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length}
+                              </span>
+                            </div>
+                            {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-amber-400 italic py-8">
+                                No preparing orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {preparingOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="kitchen" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Kitchen Ready */}
+                          <div className="bg-emerald-50/80 rounded-xl p-3 border border-emerald-200 flex flex-col">
+                            <div className="flex items-center gap-2 mb-3 pb-2 border-b border-emerald-200 sticky top-0 bg-emerald-50/80 z-10 rounded-t-lg">
+                              <div className="p-1.5 bg-emerald-100 rounded-lg">
+                                <Package className="w-4 h-4 text-emerald-600" />
+                              </div>
+                              <span className="text-sm font-bold text-emerald-700">Ready</span>
+                              <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-emerald-200 text-emerald-800 rounded-full">
+                                {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length}
+                              </span>
+                            </div>
+                            {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).length === 0 ? (
+                              <div className="flex-1 flex items-center justify-center text-xs text-emerald-400 italic py-8">
+                                No ready orders
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2.5 overflow-y-auto">
+                                {readyOrders.filter(o => o.items?.some(i => i.kitchen_type === 'kitchen')).map(order => (
+                                  <OrderCard key={order.id} order={order} filterType="kitchen" />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </section>
                   </div>
                 ) : (
-                  <>
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                      {currentOrders.map(order => (
-                        <OrderCard key={order.id} order={order} />
-                      ))}
+                  /* Kitchen Role View - Only Their Kitchen */
+                  <section className={`rounded-xl p-4 border flex flex-col ${
+                    isRestoKitchen 
+                      ? 'bg-gradient-to-b from-blue-50 to-indigo-50 border-blue-200' 
+                      : 'bg-gradient-to-b from-orange-50 to-amber-50 border-orange-200'
+                  }`}>
+                    <div className={`flex justify-between items-center mb-4 pb-3 border-b shrink-0 ${
+                      isRestoKitchen ? 'border-blue-200' : 'border-orange-200'
+                    }`}>
+                      <div className="flex items-center gap-2">
+                        {isRestoKitchen ? (
+                          <>
+                            <Coffee className="w-6 h-6 text-blue-600" />
+                            <div>
+                              <h3 className="text-lg font-bold text-gray-900">Resto Kitchen</h3>
+                              <p className="text-xs text-gray-600">Beverages • Coffee • Drinks</p>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <ChefHat className="w-6 h-6 text-orange-600" />
+                            <div>
+                              <h3 className="text-lg font-bold text-gray-900">Kitchen</h3>
+                              <p className="text-xs text-gray-600">Food • Main Dishes • Appetizers</p>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <Pagination />
-                  </>
-                )}
-              </div>
-            )}
+
+                    {/* Orders - Scrollable with Pending, Preparing, and Ready side by side */}
+                    <div className="flex-1 overflow-y-auto max-h-[calc(100vh-380px)] pr-3">
+                      <div className="grid grid-cols-3 gap-4">
+                        {/* Pending Column */}
+                        <div className="bg-red-50/80 rounded-xl p-3 border border-red-200 flex flex-col">
+                          <div className="flex items-center gap-2 mb-3 pb-2 border-b border-red-200 sticky top-0 bg-red-50/80 z-10 rounded-t-lg">
+                            <div className="p-1.5 bg-red-100 rounded-lg">
+                              <AlertOctagon className="w-4 h-4 text-red-600" />
+                            </div>
+                            <span className="text-sm font-bold text-red-700">Pending</span>
+                            <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-red-200 text-red-800 rounded-full">
+                              {pendingOrders.length}
+                            </span>
+                          </div>
+                          {pendingOrders.length === 0 ? (
+                            <div className="flex-1 flex items-center justify-center text-xs text-red-400 italic py-8">
+                              No pending orders
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-2.5 overflow-y-auto">
+                              {pendingOrders.map(order => (
+                                <OrderCard key={order.id} order={order} />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Preparing Column */}
+                        <div className="bg-amber-50/80 rounded-xl p-3 border border-amber-200 flex flex-col">
+                          <div className="flex items-center gap-2 mb-3 pb-2 border-b border-amber-200 sticky top-0 bg-amber-50/80 z-10 rounded-t-lg">
+                            <div className="p-1.5 bg-amber-100 rounded-lg">
+                              <Construction className="w-4 h-4 text-amber-600" />
+                            </div>
+                            <span className="text-sm font-bold text-amber-700">Preparing</span>
+                            <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-amber-200 text-amber-800 rounded-full">
+                              {preparingOrders.length}
+                            </span>
+                          </div>
+                          {preparingOrders.length === 0 ? (
+                            <div className="flex-1 flex items-center justify-center text-xs text-amber-400 italic py-8">
+                              No preparing orders
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-2.5 overflow-y-auto">
+                              {preparingOrders.map(order => (
+                                <OrderCard key={order.id} order={order} />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Ready Column */}
+                        <div className="bg-emerald-50/80 rounded-xl p-3 border border-emerald-200 flex flex-col">
+                          <div className="flex items-center gap-2 mb-3 pb-2 border-b border-emerald-200 sticky top-0 bg-emerald-50/80 z-10 rounded-t-lg">
+                            <div className="p-1.5 bg-emerald-100 rounded-lg">
+                              <Package className="w-4 h-4 text-emerald-600" />
+                            </div>
+                            <span className="text-sm font-bold text-emerald-700">Ready</span>
+                            <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-emerald-200 text-emerald-800 rounded-full">
+                              {readyOrders.length}
+                            </span>
+                          </div>
+                          {readyOrders.length === 0 ? (
+                            <div className="flex-1 flex items-center justify-center text-xs text-emerald-400 italic py-8">
+                              No ready orders
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-2.5 overflow-y-auto">
+                              {readyOrders.map(order => (
+                                <OrderCard key={order.id} order={order} />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+            ))}
 
             {activeTab === 'completed' && (
               <div>

@@ -141,6 +141,7 @@ class DashboardController extends Controller
             
             return [
                 'id' => $sale->id,
+                'txn_number' => $sale->txn_number,
                 'order_number' => $sale->order_number,
                 'customer_name' => $customerName,
                 'room_number' => $sale->room_number,
@@ -282,6 +283,7 @@ class DashboardController extends Controller
         
         return response()->json([
             'id' => $sale->id,
+            'txn_number' => $sale->txn_number,
             'order_number' => $sale->order_number,
             'customer_name' => $sale->customer_name ?? ($sale->customer ? $sale->customer->name : 'Walk-in Customer'),
             'customer_phone' => $sale->customer_phone,

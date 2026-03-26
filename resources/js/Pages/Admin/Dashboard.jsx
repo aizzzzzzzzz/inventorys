@@ -164,6 +164,15 @@ const getOrderTypeInfo = (type) => {
     return types[type] || { icon: ShoppingBag, bg: 'bg-gray-50', text: 'text-gray-700', label: type };
 };
 
+const displayOrderLabel = (transaction) => {
+    if (!transaction) return '—';
+    return (
+        transaction.txn_number ||
+        transaction.order_number ||
+        (transaction.id ? `ORD-${String(transaction.id).padStart(6, '0')}` : '—')
+    );
+};
+
 // View All Transactions Modal
 const ViewAllModal = ({ isOpen, onClose, allTransactions = [], onViewDetails }) => {
     const [localFilter, setLocalFilter] = useState('all');
@@ -179,6 +188,7 @@ const ViewAllModal = ({ isOpen, onClose, allTransactions = [], onViewDetails }) 
         // Search filter
         const matchesSearch = searchQuery === '' || 
             transaction.customer_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            transaction.txn_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
             transaction.order_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
             transaction.id?.toString().includes(searchQuery);
         
@@ -251,7 +261,7 @@ const ViewAllModal = ({ isOpen, onClose, allTransactions = [], onViewDetails }) 
                                 type="text"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder="Search by customer name or order number..."
+                                placeholder="Search by customer, TXN, or order number..."
                                 className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                             />
                         </div>
@@ -303,7 +313,7 @@ const ViewAllModal = ({ isOpen, onClose, allTransactions = [], onViewDetails }) 
                                                         <OrderTypeIcon className={`w-3 h-3 ${getOrderTypeInfo(transaction.order_type).text}`} />
                                                     </div>
                                                     <span className="font-mono font-medium text-gray-900">
-                                                        {transaction.order_number}
+                                                        {displayOrderLabel(transaction)}
                                                     </span>
                                                     {transaction.is_hotel && (
                                                         <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-xs font-medium rounded-full">
@@ -590,7 +600,7 @@ export default function Dashboard({
         const OrderTypeIcon = getOrderTypeInfo(transaction.order_type).icon;
         
         return (
-            <Modal isOpen={activeModal === 'order-details'} onClose={closeModal} title={`Order ${transaction.order_number}`} size="lg">
+            <Modal isOpen={activeModal === 'order-details'} onClose={closeModal} title={`Order ${displayOrderLabel(transaction)}`} size="lg">
                 <div className="space-y-6">
                     {/* Header */}
                     <div className="flex items-center justify-between">
@@ -891,6 +901,7 @@ export default function Dashboard({
                 <ReceiptPrint
                     receipt={{
                         order_number: selectedTransaction.order_number,
+                        txn_number: selectedTransaction.txn_number,
                         customer_name: selectedTransaction.customer_name,
                         cashier_name: selectedTransaction.user,
                         payment_method: selectedTransaction.payment_method,
@@ -1194,7 +1205,7 @@ export default function Dashboard({
                                                             <OrderTypeIcon className={`w-3 h-3 ${getOrderTypeInfo(sale.order_type).text}`} />
                                                         </div>
                                                         <span className="font-mono font-medium text-gray-900">
-                                                            {sale.order_number}
+                                                            {displayOrderLabel(sale)}
                                                         </span>
                                                         {sale.is_hotel && (
                                                             <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-xs font-medium rounded-full">

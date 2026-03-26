@@ -34,7 +34,7 @@ class PurchaseOrderController extends Controller
             'order_date' => 'required|date',
             'expected_delivery' => 'nullable|date',
             'notes' => 'nullable|string',
-            'inventory_pool_code' => 'nullable|string|in:combined,resto,kitchen',
+            'inventory_pool_code' => 'nullable|string|in:resto,kitchen',
             'items' => 'required|array|min:1',
             'items.*.ingredient_id' => 'required|exists:ingredients,id',
             'items.*.quantity' => 'required|numeric|min:0.01',
@@ -58,7 +58,7 @@ class PurchaseOrderController extends Controller
                 'order_date' => $validated['order_date'],
                 'expected_delivery' => $validated['expected_delivery'] ?? null,
                 'status' => 'pending',
-                'inventory_pool_code' => $validated['inventory_pool_code'] ?? 'combined',
+                'inventory_pool_code' => $validated['inventory_pool_code'] ?? InventoryPool::RESTO,
                 'subtotal' => $subtotal,
                 'tax' => $tax,
                 'total' => $total,
@@ -131,7 +131,7 @@ class PurchaseOrderController extends Controller
         try {
             DB::beginTransaction();
 
-            $poolId = $this->resolveInventoryPoolId($purchaseOrder->inventory_pool_code ?? 'combined');
+            $poolId = $this->resolveInventoryPoolId((string) ($purchaseOrder->inventory_pool_code ?? InventoryPool::RESTO));
 
             $purchaseOrder->update([
                 'status' => 'received',
@@ -227,8 +227,9 @@ class PurchaseOrderController extends Controller
 
     private function resolveInventoryPoolId(string $poolCode): int
     {
-        // Combined/shared inventory writes to the physical resto pool.
-        $effectiveCode = $poolCode === 'combined' ? 'resto' : $poolCode;
+        $effectiveCode = in_array($poolCode, [InventoryPool::RESTO, InventoryPool::KITCHEN], true)
+            ? $poolCode
+            : InventoryPool::RESTO;
 
         $poolId = InventoryPool::where('code', $effectiveCode)->value('id');
         if ($poolId) {

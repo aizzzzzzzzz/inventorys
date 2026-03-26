@@ -405,17 +405,17 @@ class FoodCategoryController extends Controller
 
     private function resolveItemPoolCode(Item $item): string
     {
-        // Shared inventory — always use combined pool for availability checks
-        return 'combined';
+        $poolCode = strtolower(trim((string) $item->inventory_pool_code));
+        if (in_array($poolCode, [\App\Models\InventoryPool::RESTO, \App\Models\InventoryPool::KITCHEN], true)) {
+            return $poolCode;
+        }
+
+        $isKitchenCategory = (bool) optional($item->category)->is_kitchen_category;
+        return $isKitchenCategory ? \App\Models\InventoryPool::KITCHEN : \App\Models\InventoryPool::RESTO;
     }
 
     private function availableIngredientQuantityForPool($ingredient, string $poolCode): float
     {
-        // Shared inventory — sum all pools for combined, otherwise filter by pool
-        if ($poolCode === 'combined') {
-            return (float) $ingredient->stocks->sum('quantity');
-        }
-
         return (float) optional(
             $ingredient->stocks->first(fn ($stock) => optional($stock->pool)->code === $poolCode)
         )->quantity;

@@ -813,7 +813,7 @@ export default function Reports({ auth, salesData = [], expensesData = [], sales
                         <table className="w-full">
                             <thead>
                                 <tr className="bg-gray-50 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
-                                    <th className="px-6 py-4">Invoice #</th>
+                                    <th className="px-6 py-4">TXN / Invoice</th>
                                     <th className="px-6 py-4">Date & Time</th>
                                     <th className="px-6 py-4">Customer</th>
                                     <th className="px-6 py-4">Cashier</th>
@@ -828,9 +828,14 @@ export default function Reports({ auth, salesData = [], expensesData = [], sales
                                     salesRecordsData.map((record, index) => (
                                         <tr key={index} className="hover:bg-gray-50 transition-colors">
                                             <td className="px-6 py-4">
-                                                <span className="font-mono font-medium text-gray-900">
-                                                    {record.invoice_number}
-                                                </span>
+                                                <div className="flex flex-col">
+                                                    <span className="font-mono font-semibold text-gray-900">
+                                                        {record.txn_number || record.invoice_number}
+                                                    </span>
+                                                    <span className="font-mono text-xs text-gray-500">
+                                                        {record.invoice_number}
+                                                    </span>
+                                                </div>
                                             </td>
                                             <td className="px-6 py-4">
                                                 <div>

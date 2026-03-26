@@ -35,15 +35,14 @@ import {
   CalendarDays,
   ChevronDown,
   Filter,
-  Home,
-  Tray
+  Home
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays } from 'date-fns';
 
 export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHasNewOrder, stats = {} }) {
-  const [activeTab, setActiveTab] = useState('pending');
+  const [activeTab, setActiveTab] = useState('in_progress');
   const [notification, setNotification] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [audioSystemReady, setAudioSystemReady] = useState(false);
@@ -117,8 +116,7 @@ export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHas
   // Get current orders based on active tab
   const getCurrentOrders = () => {
     switch(activeTab) {
-      case 'pending': return pendingOrders;
-      case 'preparing': return preparingOrders;
+      case 'in_progress': return [...pendingOrders, ...preparingOrders];
       case 'ready': return readyOrders;
       case 'completed': return completedOrders;
       default: return [];
@@ -323,7 +321,7 @@ export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHas
         {/* Header */}
         <div className={`px-3 py-2.5 ${getStatusColor(order.status)} flex items-center gap-2`}>
           <div className="flex items-center gap-1.5 flex-1 min-w-0">
-            <span className="font-bold text-white text-sm whitespace-nowrap">{order.order_number}</span>
+            <span className="font-bold text-white text-sm whitespace-nowrap">{order.txn_number || order.order_number}</span>
             <span className="px-1.5 py-0.5 text-xs rounded-full bg-white/20 text-white capitalize whitespace-nowrap">
               {order.order_type?.replace('_', ' ') || 'Takeout'}
             </span>
@@ -507,56 +505,140 @@ export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHas
           {/* Tab Navigation */}
           <div className="mb-6 border-b border-gray-200">
             <div className="flex space-x-1">
-              {[
-                { key: 'pending', label: 'Pending', icon: AlertOctagon, color: 'amber', count: pendingOrders.length },
-                { key: 'preparing', label: 'Preparing', icon: Construction, color: 'blue', count: preparingOrders.length },
-                { key: 'ready', label: 'Ready', icon: Package, color: 'emerald', count: readyOrders.length },
-                { key: 'completed', label: 'Completed', icon: BadgeCheck, color: 'gray', count: completedOrders.length }
-              ].map(tab => {
-                const Icon = tab.icon;
-                return (
-                  <button key={tab.key} onClick={() => setActiveTab(tab.key)} className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
-                    activeTab === tab.key 
-                      ? `border-${tab.color}-600 text-${tab.color}-600` 
-                      : 'border-transparent text-gray-600 hover:text-gray-900'
-                  }`}>
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                    {tab.count > 0 && <span className={`px-2 py-0.5 text-xs rounded-full bg-${tab.color}-100 text-${tab.color}-800`}>{tab.count}</span>}
-                  </button>
-                );
-              })}
+              <button
+                onClick={() => setActiveTab('in_progress')}
+                className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
+                  activeTab === 'in_progress'
+                    ? 'border-amber-600 text-amber-600'
+                    : 'border-transparent text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Construction className="w-4 h-4" />
+                In Progress
+                {(pendingOrders.length + preparingOrders.length + readyOrders.length) > 0 && (
+                  <span className="px-2 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800">
+                    {pendingOrders.length + preparingOrders.length + readyOrders.length}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => setActiveTab('completed')}
+                className={`px-6 py-3 font-medium text-sm flex items-center gap-2 border-b-2 transition-colors ${
+                  activeTab === 'completed'
+                    ? 'border-gray-600 text-gray-600'
+                    : 'border-transparent text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <BadgeCheck className="w-4 h-4" />
+                Completed
+                {completedOrders.length > 0 && (
+                  <span className="px-2 py-0.5 text-xs rounded-full bg-gray-100 text-gray-800">
+                    {completedOrders.length}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
           {/* Content */}
           <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6">
-            <div className="mb-3">
-              <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                {activeTab === 'pending' && <AlertOctagon className="w-5 h-5 text-amber-500" />}
-                {activeTab === 'preparing' && <Construction className="w-5 h-5 text-blue-500" />}
-                {activeTab === 'ready' && <Package className="w-5 h-5 text-emerald-500" />}
-                {activeTab === 'completed' && <BadgeCheck className="w-5 h-5 text-gray-500" />}
-                {activeTab === 'pending' ? 'Pending Orders' : activeTab === 'preparing' ? 'Preparing Orders' : activeTab === 'ready' ? 'Ready Orders' : 'Completed Orders'}
-              </h2>
-              <p className="text-sm text-gray-500 mt-1">{allOrders.length} order{allOrders.length !== 1 ? 's' : ''}</p>
-            </div>
-            
-            {allOrders.length === 0 ? (
-              <div className="text-center py-16">
-                <div className="inline-flex p-4 bg-gray-100 rounded-full mb-4">
-                  <Tray className="w-12 h-12 text-gray-400" />
+            {activeTab === 'in_progress' && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {/* Pending Column */}
+                <div className="bg-red-50/80 rounded-xl p-4 border border-red-200">
+                  <div className="flex items-center gap-2 mb-3 pb-2 border-b border-red-200">
+                    <div className="p-1.5 bg-red-100 rounded-lg">
+                      <AlertOctagon className="w-4 h-4 text-red-600" />
+                    </div>
+                    <span className="text-sm font-bold text-red-700">Pending</span>
+                    <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-red-200 text-red-800 rounded-full">
+                      {pendingOrders.length}
+                    </span>
+                  </div>
+                  {pendingOrders.length === 0 ? (
+                    <div className="text-center text-xs text-red-400 italic py-8">
+                      No pending orders
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {pendingOrders.map(order => <OrderCard key={order.id} order={order} />)}
+                    </div>
+                  )}
                 </div>
-                <h3 className="text-lg font-medium text-gray-900 mb-2">No orders</h3>
-                <p className="text-gray-500">New resto orders will appear here automatically</p>
+
+                {/* Preparing Column */}
+                <div className="bg-amber-50/80 rounded-xl p-4 border border-amber-200">
+                  <div className="flex items-center gap-2 mb-3 pb-2 border-b border-amber-200">
+                    <div className="p-1.5 bg-amber-100 rounded-lg">
+                      <Construction className="w-4 h-4 text-amber-600" />
+                    </div>
+                    <span className="text-sm font-bold text-amber-700">Preparing</span>
+                    <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-amber-200 text-amber-800 rounded-full">
+                      {preparingOrders.length}
+                    </span>
+                  </div>
+                  {preparingOrders.length === 0 ? (
+                    <div className="text-center text-xs text-amber-400 italic py-8">
+                      No preparing orders
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {preparingOrders.map(order => <OrderCard key={order.id} order={order} />)}
+                    </div>
+                  )}
+                </div>
+
+                {/* Ready Column */}
+                <div className="bg-emerald-50/80 rounded-xl p-4 border border-emerald-200">
+                  <div className="flex items-center gap-2 mb-3 pb-2 border-b border-emerald-200">
+                    <div className="p-1.5 bg-emerald-100 rounded-lg">
+                      <Package className="w-4 h-4 text-emerald-600" />
+                    </div>
+                    <span className="text-sm font-bold text-emerald-700">Ready</span>
+                    <span className="ml-auto px-2 py-0.5 text-xs font-bold bg-emerald-200 text-emerald-800 rounded-full">
+                      {readyOrders.length}
+                    </span>
+                  </div>
+                  {readyOrders.length === 0 ? (
+                    <div className="text-center text-xs text-emerald-400 italic py-8">
+                      No ready orders
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {readyOrders.map(order => <OrderCard key={order.id} order={order} />)}
+                    </div>
+                  )}
+                </div>
               </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                  {currentOrders.map(order => <OrderCard key={order.id} order={order} />)}
+            )}
+
+            {activeTab === 'completed' && (
+              <div>
+                <div className="mb-3">
+                  <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                    <BadgeCheck className="w-5 h-5 text-gray-500" />
+                    Completed Orders
+                  </h2>
+                  <p className="text-sm text-gray-500 mt-1">{allOrders.length} order{allOrders.length !== 1 ? 's' : ''}</p>
                 </div>
-                <Pagination />
-              </>
+
+                {allOrders.length === 0 ? (
+                  <div className="text-center py-16">
+                    <div className="inline-flex p-4 bg-gray-100 rounded-full mb-4">
+                      <BadgeCheck className="w-12 h-12 text-gray-400" />
+                    </div>
+                    <h3 className="text-lg font-medium text-gray-900 mb-2">No orders</h3>
+                    <p className="text-gray-500">Orders will appear here automatically</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {currentOrders.map(order => <OrderCard key={order.id} order={order} />)}
+                    </div>
+                    <Pagination />
+                  </>
+                )}
+              </div>
             )}
           </div>
         </div>
