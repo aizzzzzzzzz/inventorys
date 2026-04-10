@@ -126,6 +126,7 @@ Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->
     Route::get('/reports', [ReportsController::class, 'index'])->name('reports.index');
     Route::get('/reports/inventory-valuation', [ReportsController::class, 'inventoryValuation'])->name('reports.inventory-valuation');
     Route::get('/reports/export-cogs', [ReportsController::class, 'exportCogs'])->name('reports.export-cogs');
+    Route::get('/reports/transaction-stats', [ReportsController::class, 'transactionStats'])->name('reports.transaction-stats');
     Route::get('/roles', [RoleController::class, 'index'])->name('roles.index');
     Route::post('/roles/users', [RoleController::class, 'store'])->name('roles.users.store');
     Route::post('/roles/users/{user}/toggle-active', [RoleController::class, 'toggleActive'])->name('roles.users.toggle-active');

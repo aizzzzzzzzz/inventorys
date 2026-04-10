@@ -101,9 +101,6 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
   const [showControlPanel, setShowControlPanel] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
 
-  // Unified confirmation modal state
-  const [confirmModal, setConfirmModal] = useState({ show: false, orderId: null, action: null, message: '' });
-
   // Determine if user is admin (can see both kitchens)
   const isAdmin = userRole === 'admin' || userRole === 'cashier' || userRole === 'owner';
   const isRestoKitchen = userRole === 'kitchen_resto';
@@ -683,7 +680,6 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
       }
     } finally {
       setProcessingOrder(null);
-      setConfirmModal({ show: false, orderId: null, action: null, message: '' });
     }
   };
 
@@ -700,18 +696,9 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
     }
   };
 
-  const requestConfirmation = (orderId, action) => {
+  const handleOrderAction = (orderId, action) => {
     if (action === 'start') stopAlarm(); // stop buzzer when staff acknowledges new order
-    const message = action === 'start' 
-      ? `Start preparing order #${orderId}?`
-      : `Mark order #${orderId} as READY FOR PICKUP?`;
-    
-    setConfirmModal({
-      show: true,
-      orderId,
-      action,
-      message
-    });
+    updateOrderStatus(orderId, action);
   };
 
   const refreshOrders = () => {
@@ -841,7 +828,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
           <div className="flex items-center gap-1.5 shrink-0">
             {getLocalStatus(order) === 'pending' && (
               <button
-                onClick={() => requestConfirmation(order.id, 'start')}
+                onClick={() => handleOrderAction(order.id, 'start')}
                 disabled={processingOrder === order.id}
                 className="px-3 py-1.5 bg-white text-red-600 rounded-md hover:bg-red-50 flex items-center gap-1 transition-all disabled:opacity-50 font-bold text-xs border border-red-600 hover:scale-105 active:scale-95"
               >
@@ -851,7 +838,7 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
             )}
             {getLocalStatus(order) === 'preparing' && (
               <button
-                onClick={() => requestConfirmation(order.id, 'ready')}
+                onClick={() => handleOrderAction(order.id, 'ready')}
                 disabled={processingOrder === order.id}
                 className="px-3 py-1.5 bg-white text-blue-600 rounded-md hover:bg-blue-50 flex items-center gap-1 transition-all disabled:opacity-50 font-bold text-xs border border-blue-600 hover:scale-105 active:scale-95"
               >
@@ -1563,53 +1550,6 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
 
         </div>
       </div>
-
-      {/* Unified Confirmation Modal */}
-      {confirmModal.show && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-sm w-full">
-            <div className="p-6 border-b border-gray-200">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-yellow-100 rounded-full">
-                  <AlertCircle className="w-6 h-6 text-yellow-600" />
-                </div>
-                <h3 className="text-lg font-bold text-gray-900">
-                  {confirmModal.action === 'start' ? 'Start Preparing' : 'Ready for Pickup'}
-                </h3>
-              </div>
-            </div>
-
-            <div className="p-6">
-              <p className="text-gray-700 text-center">
-                {confirmModal.message}
-              </p>
-            </div>
-
-            <div className="p-6 border-t border-gray-200 flex justify-end gap-3">
-              <button
-                onClick={() => setConfirmModal({ show: false, orderId: null, action: null, message: '' })}
-                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => updateOrderStatus(confirmModal.orderId, confirmModal.action)}
-                disabled={processingOrder === confirmModal.orderId}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium disabled:opacity-50 flex items-center gap-2"
-              >
-                {processingOrder === confirmModal.orderId ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  'Confirm'
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <style>{`
         @keyframes slide-in {

@@ -16,17 +16,17 @@ import {
 import { nowPH, formatPHFullDate } from '@/utils/phTime';
 
 export default function AdminLayout({ children, auth }) {
-    const [sidebarOpen, setSidebarOpen] = useState(true);
+    const [sidebarOpen, setSidebarOpen] = useState(false);
     const [isMobile, setIsMobile] = useState(false);
     const [businessLogo, setBusinessLogo] = useState(null);
     const [businessName, setBusinessName] = useState('CJ BREW & DINE');
     const [businessTagline, setBusinessTagline] = useState('Restobar System');
-    
+
     const { url, props } = usePage();
     const currentAuth = auth || props?.auth || {};
-    const user = currentAuth?.user || {};
+    const user = (currentAuth?.user || {});
     const userRole = (user?.role || '').toLowerCase();
-    
+
     // Fetch business settings for logo and name
     useEffect(() => {
         const settings = props?.settings || {};
@@ -40,21 +40,25 @@ export default function AdminLayout({ children, auth }) {
             setBusinessTagline(settings.business_tagline);
         }
     }, [props?.settings]);
-    
+
     useEffect(() => {
         const checkMobile = () => {
             setIsMobile(window.innerWidth <= 768);
+            // Auto-close sidebar on desktop
+            if (window.innerWidth > 1024) {
+                setSidebarOpen(false);
+            }
         };
-        
+
         checkMobile();
         window.addEventListener('resize', checkMobile);
-        
+
         // Check localStorage for sidebar state
         const savedState = localStorage.getItem('sidebarState');
-        if (savedState === 'hidden' && !isMobile) {
-            setSidebarOpen(false);
+        if (savedState === 'open' && window.innerWidth > 1024) {
+            setSidebarOpen(true);
         }
-        
+
         return () => window.removeEventListener('resize', checkMobile);
     }, []);
     

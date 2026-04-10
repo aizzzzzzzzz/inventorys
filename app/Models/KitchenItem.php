@@ -109,23 +109,32 @@ class KitchenItem extends Model
         return $this->ingredients()->count() > 0;
     }
 
-    // Calculate potential profit margin
+    // Calculate COGS using the CogsCalculator service
     public function getRecipeCostAttribute()
     {
-        $totalCost = 0;
-        foreach ($this->ingredients as $ingredient) {
-            $cost = $ingredient->cost_per_unit * $ingredient->pivot->quantity_required;
-            $totalCost += $cost;
-        }
-        return $totalCost;
+        $calculator = new \App\Services\CogsCalculator();
+        return $calculator->calculateKitchenItemCogs($this);
     }
 
-    // Get profit margin
+    // Calculate COGS with specific options (size, temperature, etc.)
+    public function getRecipeCostWithOptionsAttribute(array $options = [])
+    {
+        $calculator = new \App\Services\CogsCalculator();
+        return $calculator->calculateKitchenItemCogs($this, $options);
+    }
+
+    // Get profit margin based on COGS
     public function getProfitMarginAttribute()
     {
         $cost = $this->recipe_cost;
         if ($cost <= 0) return 0;
         return (($this->price - $cost) / $this->price) * 100;
+    }
+
+    // Get profit amount
+    public function getProfitAmountAttribute()
+    {
+        return round($this->price - $this->recipe_cost, 2);
     }
 
     // Get display price based on pricing type

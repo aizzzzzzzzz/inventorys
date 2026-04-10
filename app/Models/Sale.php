@@ -126,61 +126,46 @@ class Sale extends Model
     /**
      * Calculate total cost of goods sold (COGS) for this order
      * Sum of (ingredient.cost_per_unit × recipe_quantity) for all items
+     * Uses the CogsCalculator service for accurate unit conversion
      */
     public function calculateTotalCost(): float
     {
         $totalCost = 0.0;
 
         foreach ($this->saleItems as $item) {
-            $itemCost = 0.0;
-
-            // Get recipe ingredients for this item (using ItemIngredient pivot)
-            if ($item->item_id) {
-                $ingredients = $item->item->ingredients ?? collect();
-
-                foreach ($ingredients as $ingredient) {
-                    $inventoryItem = $ingredient;
-                    if ($inventoryItem && $inventoryItem->cost_per_unit) {
-                        // Get quantity from pivot table
-                        $qty = $ingredient->pivot->quantity_required ?? 0;
-                        $itemCost += ($inventoryItem->cost_per_unit * $qty * $item->quantity);
-                    }
-                }
-            }
-
-            $totalCost += $itemCost;
+            // Calculate COGS for this line item (quantity × unit COGS)
+            $unitCogs = $item->calculateCogs();
+            $itemTotalCogs = $unitCogs * $item->quantity;
+            $totalCost += $itemTotalCogs;
         }
 
-        return $totalCost;
+        return round($totalCost, 2);
     }
 
     /**
-     * Get unit conversion factor
+     * Calculate total COGS from all line items
+     * This is the sum of (item_cogs × quantity) for each sale item
      */
-    private function getUnitConversion(string $fromUnit, string $toUnit): float
+    public function getTotalCogsAttribute(): float
     {
-        $conversions = [
-            'kg' => ['g' => 1000],
-            'g' => ['kg' => 0.001],
-            'l' => ['ml' => 1000],
-            'ml' => ['l' => 0.001],
-            'pcs' => ['box' => 1], // Adjust based on your packaging
-            'box' => ['pcs' => 1],
-        ];
+        return $this->saleItems->sum(function ($item) {
+            return ($item->cogs ?? 0) * $item->quantity;
+        });
+    }
 
-        if ($fromUnit === $toUnit) {
-            return 1;
-        }
-
-        if (isset($conversions[$fromUnit][$toUnit])) {
-            return $conversions[$fromUnit][$toUnit];
-        }
-
-        return 1; // Default to 1:1 if no conversion found
+    /**
+     * Calculate total profit for this order
+     */
+    public function getTotalProfitAttribute(): float
+    {
+        $revenue = $this->total_amount ?? 0;
+        $cogs = $this->total_cost ?? 0;
+        return round($revenue - $cogs, 2);
     }
 
     /**
      * Calculate and save COGS, profit, and margin
+     * Called when order is completed to store final COGS data
      */
     public function saveCostData(): void
     {

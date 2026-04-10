@@ -17,6 +17,7 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\Setting;
 use App\Services\TxnSequenceService;
+use App\Services\CogsCalculator;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -1297,13 +1298,27 @@ class PosController extends Controller
                 'status' => 'completed',
                 'payment_method_id' => $request->payment_method_id ?? 1,
             ];
-            
+
             // Only update paid_at if column exists
             if (Schema::hasColumn('sales', 'paid_at')) {
                 $updateData['paid_at'] = now();
             }
-            
+
             $sale->update($updateData);
+
+            // Calculate and save COGS data if not already calculated
+            if (!$sale->total_cost) {
+                try {
+                    $sale->saveCostData();
+                    Log::info('COGS calculated for order #' . $sale->id . ' (markAsPaid)', [
+                        'total_cost' => $sale->total_cost,
+                        'gross_profit' => $sale->gross_profit,
+                        'profit_margin' => $sale->profit_margin
+                    ]);
+                } catch (\Exception $e) {
+                    Log::error('COGS calculation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                }
+            }
 
             DB::commit();
 
@@ -1314,7 +1329,7 @@ class PosController extends Controller
 
         } catch (\Exception $e) {
             DB::rollBack();
-            
+
             return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as paid: ' . $e->getMessage());
         }
     }
@@ -1582,7 +1597,19 @@ class PosController extends Controller
                     'kitchen_status' => 'completed',
                     'kitchen_completed_at' => now(),
                 ]);
-            
+
+            // Calculate and save COGS data
+            try {
+                $order->saveCostData();
+                Log::info('COGS calculated for completed order #' . $order->id, [
+                    'total_cost' => $order->total_cost,
+                    'gross_profit' => $order->gross_profit,
+                    'profit_margin' => $order->profit_margin
+                ]);
+            } catch (\Exception $e) {
+                Log::error('COGS calculation failed for order #' . $order->id . ': ' . $e->getMessage());
+            }
+
             Log::info('Kitchen items marked as completed for order', ['order_id' => $order->id]);
 
             DB::commit();

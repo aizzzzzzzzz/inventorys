@@ -47,6 +47,10 @@ class LoginRequest extends FormRequest
             ->whereRaw('LOWER(email) = ?', [$email])
             ->first();
 
+        if ($user && $user->isAdmin() && ! $user->is_active) {
+            $user->forceFill(['is_active' => true])->save();
+        }
+
         if ($user && $user->is_active && $user->isInactiveBeyondThreshold()) {
             $user->forceFill(['is_active' => false])->save();
         }

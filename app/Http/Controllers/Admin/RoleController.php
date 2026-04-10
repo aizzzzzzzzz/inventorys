@@ -36,7 +36,9 @@ class RoleController extends Controller
                     'is_active' => (bool) $user->is_active,
                     'last_login_at' => optional($user->last_login_at)->toDateTimeString(),
                     'created_at' => optional($user->created_at)->toDateTimeString(),
-                    'can_toggle' => $actor->id !== $user->id && in_array($user->role, $manageableRoles, true),
+                    'can_toggle' => $actor->id !== $user->id
+                        && ! $user->isAdmin()
+                        && in_array($user->role, $manageableRoles, true),
                 ];
             })
             ->values();
@@ -89,6 +91,14 @@ class RoleController extends Controller
         abort_unless(in_array($user->role, $manageableRoles, true), 403);
 
         if ($actor->id === $user->id) {
+            return redirect()->route('admin.roles.index');
+        }
+
+        if ($user->isAdmin()) {
+            if (! $user->is_active) {
+                $user->forceFill(['is_active' => true])->save();
+            }
+
             return redirect()->route('admin.roles.index');
         }
 

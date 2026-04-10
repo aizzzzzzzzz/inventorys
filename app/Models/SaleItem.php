@@ -17,6 +17,7 @@ class SaleItem extends Model
         'quantity',
         'unit_price',
         'total_price',
+        'cogs',
         'special_instructions',
         'kitchen_status',
         'kitchen_started_at',
@@ -27,6 +28,7 @@ class SaleItem extends Model
     protected $casts = [
         'unit_price' => 'decimal:2',
         'total_price' => 'decimal:2',
+        'cogs' => 'decimal:2',
         'kitchen_started_at' => 'datetime',
         'kitchen_completed_at' => 'datetime',
     ];
@@ -106,6 +108,76 @@ class SaleItem extends Model
             return $this->kitchenItem;
         }
         return $this->item;
+    }
+
+    /**
+     * Calculate COGS for this sale item
+     * Uses the CogsCalculator service with options from special_instructions
+     */
+    public function calculateCogs(): float
+    {
+        $calculator = new \App\Services\CogsCalculator();
+        $options = $this->getCogsOptions();
+        
+        if ($this->kitchen_item_id && $this->kitchenItem) {
+            return $calculator->calculateKitchenItemCogs($this->kitchenItem, $options);
+        }
+        
+        if ($this->item_id && $this->item) {
+            return $calculator->calculateItemCogs($this->item, $options);
+        }
+        
+        return 0.0;
+    }
+
+    /**
+     * Get COGS calculation options from special_instructions
+     */
+    public function getCogsOptions(): array
+    {
+        $options = [];
+        
+        if ($this->special_instructions) {
+            // Extract portion type
+            if (preg_match('/\[portion:(solo|whole)\]/i', $this->special_instructions, $matches)) {
+                $options['portion'] = strtolower($matches[1]);
+            }
+            
+            // Extract size
+            if (preg_match('/\[size:([^\]]+)\]/i', $this->special_instructions, $matches)) {
+                $options['size'] = $matches[1];
+            }
+            
+            // Extract temperature
+            if (preg_match('/\[temp:(hot|iced)\]/i', $this->special_instructions, $matches)) {
+                $options['temperature'] = strtolower($matches[1]);
+            }
+        }
+        
+        return $options;
+    }
+
+    /**
+     * Get profit for this line item
+     */
+    public function getProfitAttribute(): float
+    {
+        return round(($this->total_price ?? 0) - ($this->cogs ?? 0), 2);
+    }
+
+    /**
+     * Get profit margin percentage for this line item
+     */
+    public function getProfitMarginAttribute(): float
+    {
+        $revenue = $this->total_price ?? 0;
+        $cogs = $this->cogs ?? 0;
+        
+        if ($revenue <= 0) {
+            return 0.0;
+        }
+        
+        return round((($revenue - $cogs) / $revenue) * 100, 2);
     }
 
     /**

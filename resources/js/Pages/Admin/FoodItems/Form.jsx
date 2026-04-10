@@ -773,43 +773,47 @@ export default function FoodItemForm({
                                     {selected && !isSizePricing && (
                                         <>
                                             {isDualPricing ? (
-                                                <>
-                                                    <div className="flex items-center gap-2 bg-blue-50 border-2 border-blue-200 rounded-xl p-3">
-                                                        <div className="flex flex-col gap-1">
-                                                            <label className="text-[10px] font-semibold text-blue-700 uppercase tracking-wide">Solo Qty</label>
+                                                <div className="space-y-2">
+                                                    {/* Solo & Whole Inputs Row */}
+                                                    <div className="flex items-end gap-2 bg-gradient-to-br from-blue-50 to-emerald-50 border-2 border-blue-200 rounded-xl p-3">
+                                                        <div className="flex flex-col gap-1 flex-1">
+                                                            <label className="text-[10px] font-bold text-blue-700 uppercase tracking-wide">Solo</label>
                                                             <input type="number" step="0.001" min="0.001" value={addQtySolo}
                                                                 onChange={e => { setAddQtySolo(e.target.value); setErrors({}); }}
-                                                                className={`w-24 px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition text-center font-medium ${errors.qty_solo ? 'border-red-400 bg-red-50' : 'border-blue-300 bg-white'}`}
+                                                                className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition text-center font-semibold ${errors.qty_solo ? 'border-red-400 bg-red-50' : 'border-blue-300 bg-white'}`}
                                                                 placeholder="0.25" />
                                                             {errors.qty_solo && <span className="text-[10px] text-red-600">{errors.qty_solo}</span>}
                                                         </div>
-                                                        <div className="flex flex-col gap-1">
-                                                            <label className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wide">Whole Qty</label>
+                                                        <div className="flex flex-col gap-1 flex-1">
+                                                            <label className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">Whole</label>
                                                             <input type="number" step="0.001" min="0.001" value={addQtyWhole}
                                                                 onChange={e => { setAddQtyWhole(e.target.value); setErrors({}); }}
-                                                                className={`w-24 px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center font-medium ${errors.qty_whole ? 'border-red-400 bg-red-50' : 'border-emerald-300 bg-white'}`}
+                                                                className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center font-semibold ${errors.qty_whole ? 'border-red-400 bg-red-50' : 'border-emerald-300 bg-white'}`}
                                                                 placeholder="0.50" />
                                                             {errors.qty_whole && <span className="text-[10px] text-red-600">{errors.qty_whole}</span>}
                                                         </div>
                                                         <select value={addUnit}
                                                             onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                            className={`px-3 py-2 h-[42px] mt-4 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-blue-300'}`}>
+                                                            className={`px-3 py-2 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-blue-300'}`}>
                                                             {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
                                                                 <option key={o.v} value={o.v}>{o.label}</option>
                                                             ))}
                                                         </select>
                                                     </div>
                                                     
-                                                    <input type="text" value={addNotes}
-                                                        onChange={e => setAddNotes(e.target.value)}
-                                                        className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
-                                                        placeholder="Notes" />
+                                                    {/* Notes & Add Button Row */}
+                                                    <div className="flex items-center gap-2">
+                                                        <input type="text" value={addNotes}
+                                                            onChange={e => setAddNotes(e.target.value)}
+                                                            className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
+                                                            placeholder="Notes (optional)" />
 
-                                                    <button type="button" onClick={handleAdd}
-                                                        className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
-                                                        Add
-                                                    </button>
-                                                </>
+                                                        <button type="button" onClick={handleAdd}
+                                                            className="px-5 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shadow-md">
+                                                            ✓ Add
+                                                        </button>
+                                                    </div>
+                                                </div>
                                             ) : (
                                                 <>
                                                     <input type="number" step="0.001" min="0.001" value={addQty}
@@ -842,44 +846,48 @@ export default function FoodItemForm({
 
                                 {/* Size mode: stacked qty sub-form */}
                                 {selected && isSizePricing && (
-                                    <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2">
+                                    <div className="mt-2 rounded-xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 to-purple-50 p-4 space-y-3">
                                         <div className="flex items-center justify-between">
-                                            <p className="text-xs font-semibold text-indigo-700">
-                                                How much <span className="text-indigo-900">{selected.name}</span> per size?
+                                            <p className="text-sm font-bold text-indigo-700">
+                                                Sizes for <span className="text-indigo-900">{selected.name}</span>
                                             </p>
                                             <div className="flex items-center gap-2">
                                                 <select value={addUnit}
                                                     onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                    className={`px-2 py-1 text-xs border rounded-lg bg-white focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none ${errors.unit ? 'border-red-400' : 'border-gray-200'}`}>
+                                                    className={`px-3 py-1.5 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none ${errors.unit ? 'border-red-400' : 'border-indigo-300'}`}>
                                                     {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
                                                         <option key={o.v} value={o.v}>{o.label}</option>
                                                     ))}
                                                 </select>
-                                                <input type="text" value={addNotes}
-                                                    onChange={e => setAddNotes(e.target.value)}
-                                                    className="w-24 px-2 py-1 text-xs border border-gray-200 rounded-lg focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none"
-                                                    placeholder="Notes" />
                                             </div>
                                         </div>
-                                        <div className="grid grid-cols-3 gap-2">
+                                        <div className="grid grid-cols-3 gap-3">
                                             {[
-                                                { label: 'Tall (12oz)',   val: addQtyTall,   set: setAddQtyTall,   err: errors.qty_tall,   color: 'indigo' },
-                                                { label: 'Grande (16oz)', val: addQtyGrande, set: setAddQtyGrande, err: errors.qty_grande, color: 'violet' },
-                                                { label: 'Venti (20oz)', val: addQtyVenti,  set: setAddQtyVenti,  err: errors.qty_venti,  color: 'purple' },
-                                            ].map(({ label, val, set, err, color }) => (
+                                                { label: 'Tall',   sub: '12oz', val: addQtyTall,   set: setAddQtyTall,   err: errors.qty_tall,   color: 'blue' },
+                                                { label: 'Grande', sub: '16oz', val: addQtyGrande, set: setAddQtyGrande, err: errors.qty_grande, color: 'violet' },
+                                                { label: 'Venti',  sub: '20oz', val: addQtyVenti,  set: setAddQtyVenti,  err: errors.qty_venti,  color: 'purple' },
+                                            ].map(({ label, sub, val, set, err, color }) => (
                                                 <div key={label}>
-                                                    <label className={`block text-[10px] font-semibold mb-1 text-${color}-600 uppercase tracking-wide`}>{label}</label>
+                                                    <label className={`block text-[10px] font-bold mb-1.5 text-${color}-700 uppercase tracking-wider`}>
+                                                        {label} <span className="text-gray-400 font-normal">{sub}</span>
+                                                    </label>
                                                     <input type="number" step="0.001" min="0.001" value={val}
                                                         onChange={e => { set(e.target.value); setErrors({}); }}
-                                                        className={`w-full px-2.5 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-${color}-400 focus:border-transparent outline-none text-center ${err ? 'border-red-400 bg-red-50' : 'border-gray-200 bg-white'}`}
-                                                        placeholder={`qty in ${addUnit || selected.unit}`} />
+                                                        className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-${color}-400 focus:border-transparent outline-none text-center font-semibold ${err ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'}`}
+                                                        placeholder="0.0" />
                                                 </div>
                                             ))}
                                         </div>
-                                        <button type="button" onClick={handleAdd}
-                                            className="w-full py-1.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 transition-colors">
-                                            Add to Recipe
-                                        </button>
+                                        <div className="flex items-center gap-2 pt-1">
+                                            <input type="text" value={addNotes}
+                                                onChange={e => setAddNotes(e.target.value)}
+                                                className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none"
+                                                placeholder="Notes (optional)" />
+                                            <button type="button" onClick={handleAdd}
+                                                className="px-5 py-2 bg-indigo-600 text-white text-sm font-bold rounded-lg hover:bg-indigo-700 transition-colors shadow-md whitespace-nowrap">
+                                                ✓ Add
+                                            </button>
+                                        </div>
                                     </div>
                                 )}
 

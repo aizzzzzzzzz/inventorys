@@ -92,6 +92,10 @@ class User extends Authenticatable
 
     public function isInactiveBeyondThreshold(?Carbon $now = null): bool
     {
+        if ($this->isAdmin()) {
+            return false;
+        }
+
         if (! $this->is_active) {
             return true;
         }
@@ -110,7 +114,17 @@ class User extends Authenticatable
         $now = $now ?: now();
         $threshold = $now->copy()->subDays(self::INACTIVITY_DAYS);
 
+        // Administrator accounts are always kept active.
+        static::query()
+            ->where('role', self::ROLE_ADMIN)
+            ->where('is_active', false)
+            ->update([
+                'is_active' => true,
+                'updated_at' => $now,
+            ]);
+
         return static::query()
+            ->where('role', '!=', self::ROLE_ADMIN)
             ->where('is_active', true)
             ->whereNotNull('last_login_at')
             ->where('last_login_at', '<=', $threshold)

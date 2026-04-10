@@ -440,6 +440,7 @@ class InventoryController extends Controller
                 'pieces_per_box' => 'nullable|integer|min:1',
                 'is_dry' => 'nullable|boolean',
                 'quantity' => 'required|numeric|min:0',
+                'total_price' => 'nullable|numeric|min:0',
                 'min_stock' => 'nullable|numeric|min:0',
                 'cost_per_unit' => 'nullable|numeric|min:0',
             ]);
@@ -450,9 +451,21 @@ class InventoryController extends Controller
                 ? (bool) $validated['is_dry']
                 : $this->isDryStockUnit($unit);
             $stock = $this->findOrCreateStock($ingredient->id, $poolCode, true);
-            $costPerUnit = array_key_exists('cost_per_unit', $validated)
-                ? (float) $validated['cost_per_unit']
-                : (float) ($stock->cost_per_unit ?? $ingredient->cost_per_unit ?? 0);
+            
+            // Handle cost calculation: if total_price is provided, use it to calculate cost_per_unit
+            $costPerUnit = 0;
+            if (array_key_exists('total_price', $validated) && $validated['total_price'] !== null) {
+                $totalPrice = (float) $validated['total_price'];
+                $quantity = (float) $validated['quantity'];
+                if ($quantity > 0) {
+                    $costPerUnit = round($totalPrice / $quantity, 4);
+                }
+            } else {
+                $costPerUnit = array_key_exists('cost_per_unit', $validated)
+                    ? (float) $validated['cost_per_unit']
+                    : (float) ($stock->cost_per_unit ?? $ingredient->cost_per_unit ?? 0);
+            }
+            
             $minStock = array_key_exists('min_stock', $validated)
                 ? (float) $validated['min_stock']
                 : (float) ($stock->min_stock ?? 0);
@@ -462,6 +475,10 @@ class InventoryController extends Controller
                 'is_dry' => $isDry,
                 'cost_per_unit' => $costPerUnit,
             ];
+
+            if (array_key_exists('total_price', $validated)) {
+                $ingredientData['total_price'] = $validated['total_price'];
+            }
 
             if (array_key_exists('pieces_per_box', $validated)) {
                 $ingredientData['pieces_per_box'] = $validated['pieces_per_box'];
@@ -491,6 +508,9 @@ class InventoryController extends Controller
                 );
             }
 
+            // Recalculate COGS for affected menu items
+            $affectedItems = $this->recalculateAffectedItemCogs($ingredient);
+
             DB::commit();
 
             $serialized = collect($this->serializedIngredients($poolCode, false))
@@ -498,9 +518,10 @@ class InventoryController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Ingredient updated successfully!',
+                'message' => 'Ingredient updated successfully! ' . ($affectedItems > 0 ? "Recalculated COGS for {$affectedItems} menu items." : ''),
                 'pool' => $poolCode,
                 'ingredient' => $serialized,
+                'affected_items_count' => $affectedItems,
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -511,6 +532,23 @@ class InventoryController extends Controller
                 'message' => 'Failed to update ingredient: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Recalculate COGS for all menu items affected by an ingredient price change
+     */
+    private function recalculateAffectedItemCogs(Ingredient $ingredient): int
+    {
+        $calculator = new \App\Services\CogsCalculator();
+        $result = $calculator->recalculateAffectedItems($ingredient);
+        
+        Log::info('COGS recalculated for ingredient change', [
+            'ingredient_id' => $ingredient->id,
+            'ingredient_name' => $ingredient->name,
+            'affected_items' => $result['affected_items'],
+        ]);
+        
+        return $result['affected_items_count'];
     }
 
     /**
