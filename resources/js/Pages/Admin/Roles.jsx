@@ -1,6 +1,7 @@
 import InputError from '@/Components/InputError';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, router, useForm } from '@inertiajs/react';
+import { Trash2 } from 'lucide-react';
 
 const roleLabels = {
     admin:         'Administrator',
@@ -52,6 +53,16 @@ export default function Roles({
     const toggleActive = (userId) => {
         router.post(route('admin.roles.users.toggle-active', userId), {}, { preserveScroll: true });
     };
+
+    const deleteUser = (userId, userName) => {
+        if (confirm(`Are you sure you want to delete ${userName}? This action cannot be undone.`)) {
+            router.delete(route('admin.roles.users.destroy', userId), {
+                preserveScroll: true,
+            });
+        }
+    };
+
+    const isAdmin = auth?.user?.role === 'admin';
 
     return (
         <AdminLayout auth={auth}>
@@ -172,7 +183,7 @@ export default function Roles({
                                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Role</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Status</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Last Login</th>
-                                        <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500">Action</th>
+                                        <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500">Actions</th>
                                     </tr>
                                 </thead>
 
@@ -204,20 +215,33 @@ export default function Roles({
                                                     {formatDateTime(user.last_login_at)}
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => toggleActive(user.id)}
-                                                        disabled={!user.can_toggle}
-                                                        className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
-                                                            user.can_toggle
-                                                                ? user.is_active
-                                                                    ? 'bg-rose-600 text-white hover:bg-rose-700'
-                                                                    : 'bg-blue-600 text-white hover:bg-blue-700'
-                                                                : 'cursor-not-allowed bg-gray-200 text-gray-500'
-                                                        }`}
-                                                    >
-                                                        {isCurrentUser ? 'Current User' : user.is_active ? 'Deactivate' : 'Activate'}
-                                                    </button>
+                                                    <div className="flex items-center justify-end gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => toggleActive(user.id)}
+                                                            disabled={!user.can_toggle}
+                                                            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+                                                                user.can_toggle
+                                                                    ? user.is_active
+                                                                        ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                                                        : 'bg-blue-600 text-white hover:bg-blue-700'
+                                                                    : 'cursor-not-allowed bg-gray-200 text-gray-500'
+                                                            }`}
+                                                        >
+                                                            {isCurrentUser ? 'Current User' : user.is_active ? 'Deactivate' : 'Activate'}
+                                                        </button>
+                                                        
+                                                        {isAdmin && !isCurrentUser && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => deleteUser(user.id, user.name)}
+                                                                className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+                                                            >
+                                                                <Trash2 className="inline h-3 w-3 mr-1" />
+                                                                Delete
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 </td>
                                             </tr>
                                         );

@@ -98,9 +98,6 @@ Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('pos.order-updates');
     Route::get('/pos/menu-data', [PosController::class, 'getMenuData'])->name('pos.menu-data');
     Route::get('/pos/order-data', [PosController::class, 'getOrderData'])->name('pos.order-data');
-
-    // TEMPORARY DEBUG — remove after fixing inventory issue
-    Route::get('/pos/debug-item/{id}', [PosController::class, 'debugItem'])->name('pos.debug-item');
     
     // ==================== ITEM SIZES ROUTES ====================
     Route::get('/items/{item}/sizes', function($itemId) {
@@ -130,6 +127,7 @@ Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->
     Route::get('/roles', [RoleController::class, 'index'])->name('roles.index');
     Route::post('/roles/users', [RoleController::class, 'store'])->name('roles.users.store');
     Route::post('/roles/users/{user}/toggle-active', [RoleController::class, 'toggleActive'])->name('roles.users.toggle-active');
+    Route::delete('/roles/users/{user}', [RoleController::class, 'destroy'])->name('roles.users.destroy');
     Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');
     Route::post('/settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('/settings/clear-cache', [SettingsController::class, 'clearCache'])->name('settings.clear-cache');

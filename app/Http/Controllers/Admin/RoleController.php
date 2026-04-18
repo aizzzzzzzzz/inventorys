@@ -102,6 +102,28 @@ class RoleController extends Controller
     }
 
     /**
+     * Delete a user account.
+     */
+    public function destroy(Request $request, User $user): RedirectResponse
+    {
+        $actor = $request->user();
+        
+        // Only admin can delete users
+        if (!$actor->isAdmin()) {
+            abort(403, 'Unauthorized action.');
+        }
+        
+        // Prevent admin from deleting themselves
+        if ($actor->id === $user->id) {
+            return redirect()->route('admin.roles.index')->with('error', 'You cannot delete your own account.');
+        }
+        
+        $user->delete();
+        
+        return redirect()->route('admin.roles.index')->with('success', 'User deleted successfully.');
+    }
+
+    /**
      * Roles manageable by current user.
      *
      * @return array<int, string>

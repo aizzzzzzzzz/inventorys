@@ -159,14 +159,28 @@ class PosController extends Controller
                 return $saleItem->item_name;
             })->implode(', ');
             
-            // Check if order has kitchen items using DB query
-            $hasKitchenItems = $this->saleHasKitchenItems((int) $order->id);
+            // Build items array with kitchen_status
+            $items = [];
+            foreach ($order->saleItems as $saleItem) {
+                if ($saleItem->kitchen_item_id || $saleItem->kitchen_status) {
+                    $items[] = [
+                        'id' => $saleItem->id,
+                        'name' => $saleItem->item_name,
+                        'quantity' => $saleItem->quantity,
+                        'kitchen_status' => $saleItem->kitchen_status ?? 'pending',
+                    ];
+                }
+            }
+            
+            // Check if all kitchen items are ready
             $kitchenSaleItems = $order->saleItems->filter(fn($si) => !is_null($si->kitchen_status));
             $allItemsReady = $kitchenSaleItems->isNotEmpty() && $kitchenSaleItems->every(
                 fn($si) => in_array($si->kitchen_status, ['ready', 'completed'])
             );
             
-            // Get payment method name
+            // Determine if order has kitchen items
+            $hasKitchenItems = $this->saleHasKitchenItems((int) $order->id);
+            
             $paymentMethodName = $order->paymentMethod ? $order->paymentMethod->name : null;
             
             $pendingOrders[] = [
@@ -183,11 +197,12 @@ class PosController extends Controller
                 'payment_method_name' => $paymentMethodName,
                 'room_number' => $order->room_number ?? null,
                 'items_list' => $itemsList,
+                'items' => $items, // Add items with kitchen_status
                 'formatted_total' => '₱' . number_format($order->total_amount, 2),
                 'formatted_time' => $order->created_at->format('h:i A'),
             ];
         }
-
+        
         return response()->json([
             'success' => true,
             'pending_orders' => $pendingOrders,

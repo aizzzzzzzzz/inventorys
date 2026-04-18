@@ -68,7 +68,8 @@ import {
     Heart,
     Gift,
     Maximize2,
-    Minimize2
+    Minimize2,
+    Play
 } from 'lucide-react';
 import ReceiptPrint from '@/Components/ReceiptPrint';
 import CashDrawerModal from '@/Components/CashDrawerModal';
@@ -477,7 +478,7 @@ export default function POS({
         }
     }, [isPollingActive]);
 
-    // Order polling function - checks for ready orders
+    // Order polling function - checks for order status updates
     const pollOrderUpdates = useCallback(async () => {
         if (!mountedRef.current || !isPollingActive || orderPollInFlightRef.current) return;
         orderPollInFlightRef.current = true;
@@ -509,37 +510,39 @@ export default function POS({
                             display_order_number: order.txn_number || order.order_number || `ORD-${String(order.id).padStart(5, '0')}`
                         }));
                         
-                        // Check for newly ready orders
+                        // Check for status changes in existing orders
                         const previousOrders = pendingOrdersRef.current;
-                        const newReadyOrders = formattedOrders.filter(newOrder => {
+                        const statusChanges = [];
+                        
+                        formattedOrders.forEach(newOrder => {
                             const oldOrder = previousOrders.find(o => o.id === newOrder.id);
-                            const isNowReady = newOrder.status === 'ready' || newOrder.all_items_ready === true;
-                            const wasReady = oldOrder && (oldOrder.status === 'ready' || oldOrder.all_items_ready === true);
-                            return oldOrder
-                                && !wasReady
-                                && isNowReady
-                                && !readyNotifiedOrderIdsRef.current.has(newOrder.id);
+                            if (oldOrder && oldOrder.status !== newOrder.status) {
+                                statusChanges.push({
+                                    id: newOrder.id,
+                                    orderNumber: newOrder.display_order_number,
+                                    oldStatus: oldOrder.status,
+                                    newStatus: newOrder.status,
+                                    isReady: newOrder.status === 'ready' || newOrder.all_items_ready === true
+                                });
+                            }
                         });
                         
-                        // Add new ready orders to notifications
-                        if (newReadyOrders.length > 0) {
-                            newReadyOrders.forEach(order => readyNotifiedOrderIdsRef.current.add(order.id));
-                            setReadyOrderNotifications(prev => {
-                                const existingIds = new Set(prev.map(notification => notification.id));
-                                const additions = newReadyOrders
-                                    .filter(order => !existingIds.has(order.id))
-                                    .map(order => ({
-                                        id: order.id,
-                                        orderNumber: order.display_order_number,
-                                        customerName: order.customer_name || 'Walk-in Customer',
-                                        isHotel: order.payment_method_name === 'Hotel',
-                                        roomNumber: order.room_number,
+                        // Show notifications for status changes
+                        statusChanges.forEach(change => {
+                            if (change.newStatus === 'ready' || change.all_items_ready === true) {
+                                if (!readyNotifiedOrderIdsRef.current.has(change.id)) {
+                                    readyNotifiedOrderIdsRef.current.add(change.id);
+                                    setReadyOrderNotifications(prev => [...prev, {
+                                        id: change.id,
+                                        orderNumber: change.orderNumber,
+                                        customerName: formattedOrders.find(o => o.id === change.id)?.customer_name || 'Walk-in Customer',
+                                        isHotel: formattedOrders.find(o => o.id === change.id)?.payment_method_name === 'Hotel',
+                                        roomNumber: formattedOrders.find(o => o.id === change.id)?.room_number,
                                         timestamp: Date.now()
-                                    }));
-
-                                return additions.length > 0 ? [...prev, ...additions] : prev;
-                            });
-                        }
+                                    }]);
+                                }
+                            }
+                        });
                         
                         pendingOrdersRef.current = formattedOrders;
                         setPendingOrders(formattedOrders);
@@ -1066,6 +1069,85 @@ export default function POS({
             showNotification('Order cleared', 'info');
         }
     };
+
+    // ============ KITCHEN ACTION FUNCTIONS ============
+    
+    // Start kitchen order preparation
+    // Start kitchen order preparation
+const startKitchenOrder = async (orderId, retryAttempt = false) => {
+    setProcessingOrder(orderId);
+    
+    try {
+        const response = await fetch(`/cashier/orders/${orderId}/start`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': getCsrfToken(),
+                'Accept': 'application/json',
+            },
+        });
+        
+        if (response.status === 419 && !retryAttempt) {
+            const newToken = await refreshCsrfToken();
+            if (newToken) {
+                setProcessingOrder(null);
+                return startKitchenOrder(orderId, true);
+            }
+        }
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            showNotification(`Order #${orderId} started preparing`, 'success');
+            lastOrderUpdateRef.current = 0; // Force refresh
+        } else {
+            showNotification(data.error || 'Failed to start order', 'error');
+        }
+    } catch (error) {
+        console.error('Start order error:', error);
+        showNotification('Failed to start order', 'error');
+    } finally {
+        setProcessingOrder(null);
+    }
+};
+
+// Mark kitchen order as ready
+const readyKitchenOrder = async (orderId, retryAttempt = false) => {
+    setProcessingOrder(orderId);
+    
+    try {
+        const response = await fetch(`/cashier/orders/${orderId}/kitchen-ready`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': getCsrfToken(),
+                'Accept': 'application/json',
+            },
+        });
+        
+        if (response.status === 419 && !retryAttempt) {
+            const newToken = await refreshCsrfToken();
+            if (newToken) {
+                setProcessingOrder(null);
+                return readyKitchenOrder(orderId, true);
+            }
+        }
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            showNotification(`Order #${orderId} is ready`, 'success');
+            lastOrderUpdateRef.current = 0; // Force refresh
+        } else {
+            showNotification(data.error || 'Failed to mark order ready', 'error');
+        }
+    } catch (error) {
+        console.error('Ready order error:', error);
+        showNotification('Failed to mark order ready', 'error');
+    } finally {
+        setProcessingOrder(null);
+    }
+};
 
     // ============ MODAL HANDLERS ============
     const openPaymentModal = () => {
@@ -1706,31 +1788,89 @@ export default function POS({
     // Check if order can be completed
     const canCompleteOrder = (order) => {
         if (order.has_kitchen_items === false) return true;
-        return order.status === 'ready' || order.kitchen_status === 'ready' || order.all_items_ready === true;
+        
+        // Check all items ready flag
+        if (order.all_items_ready === true) return true;
+        
+        // Check individual item statuses
+        if (order.items && order.items.length > 0) {
+            const allReady = order.items.every(i => 
+                i.kitchen_status === 'ready' || i.kitchen_status === 'completed'
+            );
+            if (allReady) return true;
+        }
+        
+        // Check order status
+        return order.status === 'ready' || order.kitchen_status === 'ready';
     };
 
     // Get button text for order
-    const getOrderButton = (order) => {
-        if (order.has_kitchen_items === false) {
-            return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
+    // Get button text for order
+const getOrderButton = (order) => {
+    // Check if order has no kitchen items - can complete immediately
+    if (order.has_kitchen_items === false) {
+        return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle, disabled: false, action: 'complete' };
+    }
+    
+    // Check if all items are ready (from kitchen)
+    const allItemsReady = order.all_items_ready === true;
+    
+    // Get kitchen status from order items array (MOST IMPORTANT)
+    let kitchenStatus = 'pending';
+    
+    if (order.items && order.items.length > 0) {
+        const itemStatuses = order.items.map(i => i.kitchen_status);
+        if (itemStatuses.every(s => s === 'ready' || s === 'completed')) {
+            kitchenStatus = 'ready';
+        } else if (itemStatuses.some(s => s === 'preparing')) {
+            kitchenStatus = 'preparing';
+        } else if (itemStatuses.some(s => s === 'pending')) {
+            kitchenStatus = 'pending';
         }
-        
-        const kitchenStatus = order.kitchen_status || order.status;
-
-        switch(kitchenStatus) {
-            case 'pending':
-                return { text: 'In Kitchen', color: 'bg-amber-500 cursor-not-allowed', icon: ChefHat, disabled: true };
-            case 'preparing':
-                if (order.all_items_ready) {
-                    return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
-                }
-                return { text: 'Preparing', color: 'bg-blue-500 cursor-not-allowed', icon: Flame, disabled: true };
-            case 'ready':
-                return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
-            default:
-                return { text: 'Complete', color: 'bg-green-500 hover:bg-green-600', icon: CheckCircle };
-        }
-    };
+    } else if (order.kitchen_status) {
+        kitchenStatus = order.kitchen_status;
+    }
+    
+    // If all items are ready, override to ready
+    if (allItemsReady) {
+        kitchenStatus = 'ready';
+    }
+    
+    switch(kitchenStatus) {
+        case 'pending':
+            return { 
+                text: 'Start', 
+                color: 'bg-blue-500 hover:bg-blue-600', 
+                icon: Play, 
+                disabled: false,
+                action: 'start'
+            };
+        case 'preparing':
+            return { 
+                text: 'Ready', 
+                color: 'bg-emerald-500 hover:bg-emerald-600', 
+                icon: CheckCircle, 
+                disabled: false,
+                action: 'ready'
+            };
+        case 'ready':
+            return { 
+                text: 'Complete', 
+                color: 'bg-green-500 hover:bg-green-600', 
+                icon: CheckCircle, 
+                disabled: false,
+                action: 'complete'
+            };
+        default:
+            return { 
+                text: 'In Kitchen', 
+                color: 'bg-amber-500 cursor-not-allowed', 
+                icon: ChefHat, 
+                disabled: true,
+                action: null
+            };
+    }
+};
 
     // Check if order is hotel order by looking at customer name or payment method
     const isHotelOrder = (order) => {
@@ -1741,6 +1881,17 @@ export default function POS({
     const filteredPendingOrders = pendingOrders.filter(order => 
         order.status !== 'completed' && order.status !== 'cancelled'
     );
+
+    // Handle order action based on button type
+    const handleOrderAction = (order, button) => {
+        if (button.action === 'start') {
+            startKitchenOrder(order.id);
+        } else if (button.action === 'ready') {
+            readyKitchenOrder(order.id);
+        } else if (button.action === 'complete') {
+            completeOrder(order.id);
+        }
+    };
 
     return (
         <>
@@ -2189,35 +2340,43 @@ export default function POS({
                                                     </div>
                                                     
                                                     <div className="grid grid-cols-2 gap-2">
-                                                        {canCompleteOrder(order) ? (
-                                                            <button
-                                                                onClick={() => completeOrder(order.id)}
-                                                                disabled={processingOrder === order.id}
-                                                                className={`${button.color} text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1`}>
-                                                                {processingOrder === order.id ? (
-                                                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                                                ) : (
-                                                                    <ButtonIcon className="w-3 h-3" />
-                                                                )}
-                                                                {processingOrder === order.id ? 'Processing...' : button.text}
-                                                            </button>
-                                                        ) : (
-                                                            <button
-                                                                disabled
-                                                                className="bg-gray-400 text-white rounded text-sm py-1.5 cursor-not-allowed flex items-center justify-center gap-1">
-                                                                <ButtonIcon className="w-3 h-3" />
-                                                                {button.text}
-                                                            </button>
-                                                        )}
+    {!button.disabled ? (
+        <button
+            onClick={() => {
+                if (button.action === 'start') {
+                    startKitchenOrder(order.id);
+                } else if (button.action === 'ready') {
+                    readyKitchenOrder(order.id);
+                } else if (button.action === 'complete') {
+                    completeOrder(order.id);
+                }
+            }}
+            disabled={processingOrder === order.id}
+            className={`${button.color} text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1`}>
+            {processingOrder === order.id ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+                <button.icon className="w-3 h-3" />
+            )}
+            {processingOrder === order.id ? 'Processing...' : button.text}
+        </button>
+    ) : (
+        <button
+            disabled
+            className="bg-gray-400 text-white rounded text-sm py-1.5 cursor-not-allowed flex items-center justify-center gap-1">
+            <ChefHat className="w-3 h-3" />
+            {button.text}
+        </button>
+    )}
 
-                                                        <button
-                                                            onClick={() => cancelOrder(order.id)}
-                                                            disabled={processingOrder === order.id}
-                                                            className="bg-red-500 hover:bg-red-600 text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1">
-                                                            <Ban className="w-3 h-3" />
-                                                            Cancel
-                                                        </button>
-                                                    </div>
+    <button
+        onClick={() => cancelOrder(order.id)}
+        disabled={processingOrder === order.id}
+        className="bg-red-500 hover:bg-red-600 text-white rounded text-sm py-1.5 disabled:opacity-50 flex items-center justify-center gap-1">
+        <Ban className="w-3 h-3" />
+        Cancel
+    </button>
+</div>
                                                 </div>
                                             );
                                         })}

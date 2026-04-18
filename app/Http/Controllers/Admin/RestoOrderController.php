@@ -121,87 +121,65 @@ class RestoOrderController extends Controller
      * Check for new resto orders (polling endpoint)
      */
     public function checkNewOrders(Request $request)
-    {
-        $since = $request->get('since', now()->subMinutes(5)->timestamp);
-        $sinceDateTime = date('Y-m-d H:i:s', $since);
-        $dateFilter = $request->get('date', now()->format('Y-m-d'));
-        
-        Log::info('========== RESTO POLLING CHECK ==========');
-        Log::info('Polling parameters:', [
-            'since' => $since,
-            'sinceDateTime' => $sinceDateTime,
-            'dateFilter' => $dateFilter
-        ]);
-        
-        // Check for new or updated orders
-        $newOrdersQuery = $this->restoSalesQuery()
-            ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
-            ->where(function($query) use ($sinceDateTime) {
-                $query->where('created_at', '>', $sinceDateTime)
-                      ->orWhere('updated_at', '>', $sinceDateTime);
-            })
-            ->whereDate('created_at', $dateFilter);
-        
-        $newOrdersCount = $newOrdersQuery->count();
-        $hasNewOrders = $newOrdersCount > 0;
-        
-        // Get all resto orders for the date
-        $allOrders = $this->restoSalesQuery()
-            ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
-            ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
-            ->whereDate('created_at', $dateFilter)
-            ->orderBy('created_at', 'asc')
-            ->get()
-            ->map(function($order) {
-                $restoItems = [];
-                foreach ($order->saleItems as $item) {
-                    if (!$this->isKitchenSaleItem($item)) {
-                        $restoItems[] = [
-                            'id'            => $item->id,
-                            'name'          => $item->item_name,
-                            'quantity'      => $item->quantity,
-                            'status'        => $item->status ?? 'pending',
-                            'notes'         => \App\Models\SaleItem::cleanNotes($item->special_instructions),
-                            'size'          => \App\Models\SaleItem::extractSize($item->special_instructions),
-                            'temperature'   => \App\Models\SaleItem::extractTemperature($item->special_instructions),
-                            'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
-                        ];
-                    }
+{
+    $since = $request->get('since', now()->subMinutes(5)->timestamp);
+    $sinceDateTime = date('Y-m-d H:i:s', $since);
+    $dateFilter = $request->get('date', now()->format('Y-m-d'));
+    
+    // Get all resto orders for the date
+    $allOrders = $this->restoSalesQuery()
+        ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
+        ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
+        ->whereDate('created_at', $dateFilter)
+        ->orderBy('created_at', 'asc')
+        ->get()
+        ->map(function($order) {
+            $restoItems = [];
+            foreach ($order->saleItems as $item) {
+                if (!$this->isKitchenSaleItem($item)) {
+                    $restoItems[] = [
+                        'id'            => $item->id,
+                        'name'          => $item->item_name,
+                        'quantity'      => $item->quantity,
+                        'status'        => $item->status ?? 'pending',
+                        'notes'         => \App\Models\SaleItem::cleanNotes($item->special_instructions),
+                        'size'          => \App\Models\SaleItem::extractSize($item->special_instructions),
+                        'temperature'   => \App\Models\SaleItem::extractTemperature($item->special_instructions),
+                        'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
+                    ];
                 }
-
-                $isHotel = $order->paymentMethod && $order->paymentMethod->name === 'Hotel';
-                $customerName = $order->customer_name ?? 'Walk-in Customer';
-
-                return [
-                    'id' => $order->id,
-                    'order_number' => $order->order_number,
-                    'txn_number' => $order->txn_number,
-                    'order_type' => $order->order_type ?? 'takeout',
-                    'customer_name' => $customerName,
-                    'is_hotel' => $isHotel,
-                    'payment_method_name' => $order->paymentMethod ? $order->paymentMethod->name : null,
-                    'room_number' => $order->room_number ?? null,
-                    'created_at' => $order->created_at->toIso8601String(),
-                    'created_at_raw' => $order->created_at->timestamp,
-                    'created_at_full' => $order->created_at->toIso8601String(),
-                    'status' => $order->status,
-                    'items' => $restoItems,
-                    'item_count' => count($restoItems),
-                ];
-            })
-            ->filter(function($order) {
-                return $order['item_count'] > 0;
-            })
-            ->values();
-
-        return response()->json([
-            'success' => true,
-            'orders' => $allOrders,
-            'has_new_orders' => $hasNewOrders,
-            'timestamp' => now()->timestamp,
-            'count' => $allOrders->count(),
-        ]);
-    }
+            }
+            
+            $isHotel = $order->paymentMethod && $order->paymentMethod->name === 'Hotel';
+            $customerName = $order->customer_name ?? 'Walk-in Customer';
+            
+            return [
+                'id' => $order->id,
+                'order_number' => $order->order_number,
+                'txn_number' => $order->txn_number,
+                'order_type' => $order->order_type ?? 'takeout',
+                'customer_name' => $customerName,
+                'is_hotel' => $isHotel,
+                'payment_method_name' => $order->paymentMethod ? $order->paymentMethod->name : null,
+                'room_number' => $order->room_number ?? null,
+                'created_at' => $order->created_at->toIso8601String(),
+                'created_at_raw' => $order->created_at->timestamp,
+                'status' => $order->status,
+                'items' => $restoItems,
+                'item_count' => count($restoItems),
+            ];
+        })
+        ->filter(function($order) {
+            return $order['item_count'] > 0;
+        })
+        ->values();
+    
+    return response()->json([
+        'success' => true,
+        'orders' => $allOrders,
+        'timestamp' => now()->timestamp,
+    ]);
+}
 
     /**
      * Mark resto order as preparing

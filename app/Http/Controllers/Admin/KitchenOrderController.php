@@ -115,10 +115,9 @@ class KitchenOrderController extends Controller
         $sinceDateTime = date('Y-m-d H:i:s', $since);
         $dateFilter = $request->get('date', now()->format('Y-m-d'));
         
-        // Get current user's role to determine which kitchen they are in
         $userRole = auth()->user()->role;
         
-        // Get all kitchen orders for the date
+        // Get all kitchen orders for the date (not just new ones)
         $orders = $this->kitchenSalesQuery()
             ->with(['saleItems.kitchenItem.category', 'saleItems.item', 'customer', 'paymentMethod'])
             ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
@@ -127,43 +126,52 @@ class KitchenOrderController extends Controller
             ->get()
             ->map(function($order) use ($userRole) {
                 $kitchenItems = [];
+                $allItemsReady = true;
+                
                 foreach ($order->saleItems as $item) {
                     if ($this->isKitchenSaleItemForRole($item, $userRole)) {
-                        // Load the kitchen item relation if it exists
                         if ($item->kitchen_item_id && !$item->relationLoaded('kitchenItem')) {
                             $item->load('kitchenItem');
                         }
-
-                        // Load the regular item relation if it exists
                         if ($item->item_id && !$item->relationLoaded('item')) {
                             $item->load('item');
                         }
-
-                        // Determine kitchen_type from menu_visibility
-                        $kitchenType = 'kitchen'; // default to kitchen (food)
+                        
+                        $kitchenType = 'kitchen';
                         $menuVisibility = null;
-
+                        
                         if ($item->kitchenItem) {
                             $menuVisibility = $item->kitchenItem->menu_visibility;
                         } elseif ($item->item) {
                             $menuVisibility = $item->item->menu_visibility;
                         }
-
+                        
                         if ($menuVisibility === 'both' || $menuVisibility === 'resto') {
                             $kitchenType = 'resto';
                         }
-
+                        
+                        $itemStatus = $item->kitchen_status ?? 'pending';
+                        if ($itemStatus !== 'ready' && $itemStatus !== 'completed') {
+                            $allItemsReady = false;
+                        }
+                        
                         $kitchenItems[] = [
                             'id' => $item->id,
                             'name' => $item->item_name,
                             'quantity' => $item->quantity,
-                            'kitchen_status' => $item->kitchen_status ?? 'pending',
+                            'kitchen_status' => $itemStatus,
                             'notes' => $this->cleanNotes($item->special_instructions),
                             'kitchen_type' => $kitchenType,
                         ];
                     }
                 }
-
+                
+                // Determine order-level status based on kitchen items
+                $orderStatus = $order->status;
+                if ($orderStatus === 'pending' && $allItemsReady) {
+                    $orderStatus = 'ready';
+                }
+                
                 return [
                     'id' => $order->id,
                     'order_number' => $order->order_number,
@@ -173,8 +181,8 @@ class KitchenOrderController extends Controller
                     'is_hotel' => $order->paymentMethod && $order->paymentMethod->name === 'Hotel',
                     'room_number' => $order->room_number ?? null,
                     'created_at' => $order->created_at->toIso8601String(),
-                    'status' => $order->status,
-                    'kitchen_status' => $this->getKitchenStatus($kitchenItems),
+                    'status' => $orderStatus, // Updated status based on kitchen items
+                    'all_items_ready' => $allItemsReady,
                     'items' => $kitchenItems,
                     'item_count' => count($kitchenItems),
                 ];
@@ -183,7 +191,7 @@ class KitchenOrderController extends Controller
                 return $order['item_count'] > 0;
             })
             ->values();
-
+        
         return response()->json([
             'success' => true,
             'orders' => $orders,
