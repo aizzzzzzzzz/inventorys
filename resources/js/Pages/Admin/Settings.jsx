@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Head } from '@inertiajs/react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import {
@@ -29,10 +29,12 @@ import {
     Database,
     HardDrive,
     Activity,
+    FileDown,
+    Filter,
     ChevronRight,
     X,
 } from 'lucide-react';
-import { nowPH, formatPHDate, formatPHTime } from '@/utils/phTime';
+import { nowPH, formatPHDate, formatPHTime, formatPHDateTime } from '@/utils/phTime';
 
 const Section = ({ title, description, children }) => (
     <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
@@ -58,6 +60,31 @@ const Input = ({ ...props }) => (
         className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-yellow-400 focus:border-transparent transition"
     />
 );
+
+const ShadInput = ({ className = '', ...props }) => (
+    <input
+        {...props}
+        className={`flex h-9 w-full rounded-md border border-gray-300 bg-white px-3 py-1 text-sm shadow-sm outline-none transition placeholder:text-gray-400 focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-offset-1 ${className}`}
+    />
+);
+
+const ShadSelect = ({ className = '', children, ...props }) => (
+    <select
+        {...props}
+        className={`flex h-9 w-full rounded-md border border-gray-300 bg-white px-3 py-1 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-offset-1 ${className}`}
+    >
+        {children}
+    </select>
+);
+
+const ShadButton = ({ variant = 'default', className = '', ...props }) => {
+    const base = 'inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50';
+    const styles = variant === 'outline'
+        ? 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+        : 'bg-gray-900 text-white hover:bg-gray-800';
+
+    return <button {...props} className={`${base} ${styles} ${className}`} />;
+};
 
 const Toggle = ({ label, description, checked, onChange }) => (
     <div className="flex items-center justify-between">
@@ -209,6 +236,7 @@ const tabs = [
     { id: 'pos', label: 'POS Behavior', icon: Monitor },
     { id: 'kitchen', label: 'Kitchen Display', icon: ChefHat },
     { id: 'system', label: 'System', icon: Database },
+    { id: 'audit', label: 'Inventory Audit', icon: Shield },
     { id: 'developer', label: 'Developer', icon: Code2 },
     { id: 'danger', label: 'Danger Zone', icon: AlertTriangle },
 ];
@@ -263,6 +291,78 @@ export default function SettingsPage({ auth, settings = {} }) {
     const receiptRef = useRef(null);
 
     const [saveError, setSaveError] = useState(null);
+    const [auditFilters, setAuditFilters] = useState({
+        pool: 'all',
+        or_number: '',
+        ingredient: '',
+        from_date: '',
+        to_date: '',
+        limit: '100',
+    });
+    const [auditRows, setAuditRows] = useState([]);
+    const [auditLoading, setAuditLoading] = useState(false);
+    const [auditError, setAuditError] = useState(null);
+
+    const buildAuditParams = (filters) => {
+        const params = new URLSearchParams();
+        if (filters.pool && filters.pool !== 'all') params.set('pool', filters.pool);
+        if (filters.or_number) params.set('or_number', filters.or_number.trim());
+        if (filters.ingredient) params.set('ingredient', filters.ingredient.trim());
+        if (filters.from_date) params.set('from_date', filters.from_date);
+        if (filters.to_date) params.set('to_date', filters.to_date);
+        if (filters.limit) params.set('limit', filters.limit);
+        return params;
+    };
+
+    const fetchInventoryAudit = async (filters = auditFilters) => {
+        setAuditLoading(true);
+        setAuditError(null);
+        try {
+            const params = buildAuditParams(filters);
+            const response = await fetch(`/admin/settings/inventory-audit?${params.toString()}`, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+            });
+            const data = await response.json();
+            if (data.success) {
+                setAuditRows(Array.isArray(data.rows) ? data.rows : []);
+            } else {
+                setAuditError(data.message || 'Failed to load audit logs.');
+            }
+        } catch {
+            setAuditError('Network error while loading inventory audit logs.');
+        } finally {
+            setAuditLoading(false);
+        }
+    };
+
+    const applyAuditFilters = () => {
+        fetchInventoryAudit(auditFilters);
+    };
+
+    const resetAuditFilters = () => {
+        const defaults = {
+            pool: 'all',
+            or_number: '',
+            ingredient: '',
+            from_date: '',
+            to_date: '',
+            limit: '100',
+        };
+        setAuditFilters(defaults);
+        fetchInventoryAudit(defaults);
+    };
+
+    const exportInventoryAudit = () => {
+        const params = buildAuditParams(auditFilters);
+        window.location.href = `/admin/settings/inventory-audit/export?${params.toString()}`;
+    };
+
+    useEffect(() => {
+        if (activeTab === 'audit') {
+            fetchInventoryAudit();
+        }
+    }, [activeTab]);
 
     const handleSave = async () => {
         setSaving(true);
@@ -469,7 +569,7 @@ export default function SettingsPage({ auth, settings = {} }) {
                                         <Input value={businessName} onChange={e => setBusinessName(e.target.value)} />
                                     </Field>
                                     <Field label="Tagline / Sub-label">
-                                        <Input value={businessTagline} onChange={e => setBusinessTagline(e.target.value)} placeholder="e.g. Restobar System" />
+                                        <Input value={businessTagline} onChange={e => setBusinessTagline(e.target.value)} placeholder="" />
                                     </Field>
                                     <Field label="Address">
                                         <Input value={address} onChange={e => setAddress(e.target.value)} placeholder="Street, City, Province" />
@@ -699,6 +799,172 @@ export default function SettingsPage({ auth, settings = {} }) {
                             </>
                         )}
 
+                        {/* ── Inventory Audit ── */}
+                        {activeTab === 'audit' && (
+                            <>
+                                <Section
+                                    title="Inventory Audit Trail"
+                                    description="Filter and export all inventory stock count entries (single and bulk updates)."
+                                >
+                                    <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-6 gap-3">
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">Pool</label>
+                                                <ShadSelect
+                                                    value={auditFilters.pool}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, pool: e.target.value }))}
+                                                >
+                                                    <option value="all">All Pools</option>
+                                                    <option value="resto">Resto</option>
+                                                    <option value="kitchen">Kitchen</option>
+                                                </ShadSelect>
+                                            </div>
+
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">OR Number</label>
+                                                <ShadInput
+                                                    value={auditFilters.or_number}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, or_number: e.target.value }))}
+                                                    placeholder=""
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">Ingredient</label>
+                                                <ShadInput
+                                                    value={auditFilters.ingredient}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, ingredient: e.target.value }))}
+                                                    placeholder="Search ingredient"
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">From Date</label>
+                                                <ShadInput
+                                                    type="date"
+                                                    value={auditFilters.from_date}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, from_date: e.target.value }))}
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">To Date</label>
+                                                <ShadInput
+                                                    type="date"
+                                                    value={auditFilters.to_date}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, to_date: e.target.value }))}
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <label className="mb-1 block text-xs font-medium text-gray-600">Rows</label>
+                                                <ShadSelect
+                                                    value={auditFilters.limit}
+                                                    onChange={(e) => setAuditFilters((prev) => ({ ...prev, limit: e.target.value }))}
+                                                >
+                                                    <option value="50">50</option>
+                                                    <option value="100">100</option>
+                                                    <option value="250">250</option>
+                                                    <option value="500">500</option>
+                                                </ShadSelect>
+                                            </div>
+                                        </div>
+
+                                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                                            <ShadButton onClick={applyAuditFilters}>
+                                                <Filter className="mr-2 h-4 w-4" />
+                                                Apply Filters
+                                            </ShadButton>
+                                            <ShadButton variant="outline" onClick={resetAuditFilters}>
+                                                Reset
+                                            </ShadButton>
+                                            <ShadButton variant="outline" onClick={exportInventoryAudit}>
+                                                <FileDown className="mr-2 h-4 w-4" />
+                                                Download CSV
+                                            </ShadButton>
+                                        </div>
+                                    </div>
+                                </Section>
+
+                                <Section title="Audit Entries" description="Each row is one ingredient stock count record.">
+                                    {auditError && (
+                                        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                                            {auditError}
+                                        </div>
+                                    )}
+
+                                    {auditLoading ? (
+                                        <div className="flex items-center gap-2 text-sm text-gray-500">
+                                            <RefreshCw className="h-4 w-4 animate-spin" />
+                                            Loading audit logs...
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto rounded-xl border border-gray-200">
+                                            <table className="min-w-full text-sm">
+                                                <thead className="bg-gray-50">
+                                                    <tr className="text-left text-xs uppercase tracking-wide text-gray-500">
+                                                        <th className="px-3 py-2">Counted At</th>
+                                                        <th className="px-3 py-2">Pool</th>
+                                                        <th className="px-3 py-2">OR</th>
+                                                        <th className="px-3 py-2">Ingredient</th>
+                                                        <th className="px-3 py-2 text-right">Previous</th>
+                                                        <th className="px-3 py-2 text-right">Counted</th>
+                                                        <th className="px-3 py-2 text-right">Variance</th>
+                                                        <th className="px-3 py-2">Mode</th>
+                                                        <th className="px-3 py-2">By</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-gray-100">
+                                                    {auditRows.length === 0 ? (
+                                                        <tr>
+                                                            <td colSpan={9} className="px-3 py-6 text-center text-sm text-gray-500">
+                                                                No audit entries found for the selected filters.
+                                                            </td>
+                                                        </tr>
+                                                    ) : (
+                                                        auditRows.map((row, index) => {
+                                                            const variance = Number(row.variance || 0);
+                                                            const varianceClass = variance > 0
+                                                                ? 'text-emerald-700'
+                                                                : variance < 0
+                                                                    ? 'text-rose-700'
+                                                                    : 'text-gray-600';
+
+                                                            return (
+                                                                <tr key={`${row.batch_id}-${index}`} className="hover:bg-gray-50/60">
+                                                                    <td className="px-3 py-2 text-gray-700">
+                                                                        {formatPHDateTime(row.counted_at)}
+                                                                    </td>
+                                                                    <td className="px-3 py-2">
+                                                                        <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
+                                                                            {String(row.pool_code || '').toUpperCase()}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-3 py-2 font-medium text-gray-900">{row.or_number}</td>
+                                                                    <td className="px-3 py-2 text-gray-700">{row.ingredient_name}</td>
+                                                                    <td className="px-3 py-2 text-right text-gray-700">{Number(row.previous_stock).toFixed(3)}</td>
+                                                                    <td className="px-3 py-2 text-right text-gray-700">{Number(row.counted_stock).toFixed(3)}</td>
+                                                                    <td className={`px-3 py-2 text-right font-semibold ${varianceClass}`}>
+                                                                        {variance > 0 ? '+' : ''}{variance.toFixed(3)}
+                                                                    </td>
+                                                                    <td className="px-3 py-2">
+                                                                        <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                                                                            {Number(row.items_in_batch || 1) > 1 ? 'Bulk' : 'Single'}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-3 py-2 text-gray-700">{row.counted_by}</td>
+                                                                </tr>
+                                                            );
+                                                        })
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </Section>
+                            </>
+                        )}
+
                         {/* ── Developer ── */}
                         {activeTab === 'developer' && (
                             <Section title="Developer Info" description="Built and maintained by the development team.">
@@ -822,7 +1088,7 @@ export default function SettingsPage({ auth, settings = {} }) {
                         )}
 
                         {/* Save Button — hidden on danger/developer/system tabs */}
-                        {!['danger', 'developer', 'system'].includes(activeTab) && (
+                        {!['danger', 'developer', 'system', 'audit'].includes(activeTab) && (
                             <div className="flex items-center justify-end gap-3">
                                 {saveError && (
                                     <p className="text-sm text-red-500">{saveError}</p>

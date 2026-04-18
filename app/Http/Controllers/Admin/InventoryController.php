@@ -230,10 +230,21 @@ class InventoryController extends Controller
 
             $poolCode = $this->resolvePoolFromRequest($request);
             $validated = $request->validate([
+                'or_number' => 'required|string|max:64',
+                'count_date' => 'required|date',
+                'notes' => 'nullable|string|max:1000',
                 'ingredients' => 'required|array',
                 'ingredients.*.id' => 'required|exists:ingredients,id',
                 'ingredients.*.quantity' => 'required|numeric|min:0',
                 'ingredients.*.notes' => 'nullable|string',
+            ]);
+
+            $batch = StockCountBatch::create([
+                'inventory_pool_code' => $poolCode,
+                'or_number' => trim((string) $validated['or_number']),
+                'count_date' => $validated['count_date'],
+                'user_id' => auth()->id(),
+                'notes' => $validated['notes'] ?? null,
             ]);
 
             foreach ($validated['ingredients'] as $data) {
@@ -246,7 +257,20 @@ class InventoryController extends Controller
                 $stock->quantity = $newQuantity;
                 $stock->save();
 
+                StockCountBatchItem::create([
+                    'stock_count_batch_id' => $batch->id,
+                    'ingredient_id' => $ingredient->id,
+                    'current_stock' => $oldQuantity,
+                    'actual_counted_stock' => $newQuantity,
+                    'variance' => $delta,
+                ]);
+
                 if (abs($delta) > 0) {
+                    $meta = ['source' => 'updateStock'];
+                    $meta['stock_count_batch_id'] = $batch->id;
+                    $meta['or_number'] = $batch->or_number;
+                    $meta['count_date'] = $batch->count_date?->toDateString();
+
                     $this->logInventoryTransaction(
                         $ingredient->id,
                         $stock->inventory_pool_id,
@@ -254,8 +278,8 @@ class InventoryController extends Controller
                         'manual_adjustment',
                         null,
                         null,
-                        $data['notes'] ?? null,
-                        ['source' => 'updateStock']
+                        $data['notes'] ?? ($validated['notes'] ?? null),
+                        $meta
                     );
                 }
             }
@@ -266,6 +290,7 @@ class InventoryController extends Controller
                 'success' => true,
                 'message' => 'Stock updated successfully!',
                 'pool' => $poolCode,
+                'stock_count_batch_id' => $batch?->id,
                 'ingredients' => $this->serializedIngredients($poolCode, false),
             ]);
         } catch (\Exception $e) {
@@ -709,15 +734,40 @@ class InventoryController extends Controller
 
     private function serializedIngredients(string $poolCode, bool $withItems): array
     {
+        $latestCountRows = DB::table('stock_count_batch_items as sbi')
+            ->join('stock_count_batches as scb', 'scb.id', '=', 'sbi.stock_count_batch_id')
+            ->joinSub(
+                DB::table('stock_count_batch_items as li')
+                    ->join('stock_count_batches as lb', 'lb.id', '=', 'li.stock_count_batch_id')
+                    ->where('lb.inventory_pool_code', $poolCode)
+                    ->select('li.ingredient_id', DB::raw('MAX(li.id) as latest_item_id'))
+                    ->groupBy('li.ingredient_id'),
+                'latest',
+                function ($join) {
+                    $join->on('latest.latest_item_id', '=', 'sbi.id');
+                }
+            )
+            ->where('scb.inventory_pool_code', $poolCode)
+            ->select([
+                'sbi.ingredient_id',
+                'scb.or_number',
+                'scb.count_date',
+                'sbi.stock_count_batch_id',
+                'scb.created_at as counted_at',
+            ])
+            ->get()
+            ->keyBy('ingredient_id');
+
         $ingredients = Ingredient::query()
             ->when($withItems, fn ($query) => $query->with('items'))
             ->with(['stocks.pool'])
             ->orderBy('name')
             ->get();
 
-        return $ingredients->map(function (Ingredient $ingredient) use ($poolCode) {
+        return $ingredients->map(function (Ingredient $ingredient) use ($poolCode, $latestCountRows) {
             $stocks = $ingredient->stocks;
             $stock = $stocks->first(fn ($s) => optional($s->pool)->code === $poolCode);
+            $latestCount = $latestCountRows->get($ingredient->id);
 
             $quantity = (float) optional($stock)->quantity;
             $minStock = (float) optional($stock)->min_stock;
@@ -732,6 +782,10 @@ class InventoryController extends Controller
                 'min_stock' => $minStock,
                 'cost_per_unit' => $costPerUnit,
                 'pieces_per_box' => $ingredient->pieces_per_box,
+                'last_or_number' => optional($latestCount)->or_number,
+                'last_count_date' => optional($latestCount)->count_date,
+                'last_stock_count_batch_id' => optional($latestCount)->stock_count_batch_id,
+                'last_counted_at' => optional($latestCount)->counted_at,
                 'pool' => $poolCode,
             ];
         })

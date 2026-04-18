@@ -133,6 +133,8 @@ Route::middleware(['auth', 'verified', 'role:admin,manager'])->prefix('admin')->
     Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');
     Route::post('/settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('/settings/clear-cache', [SettingsController::class, 'clearCache'])->name('settings.clear-cache');
+    Route::get('/settings/inventory-audit', [SettingsController::class, 'inventoryAudit'])->name('settings.inventory-audit');
+    Route::get('/settings/inventory-audit/export', [SettingsController::class, 'exportInventoryAuditCsv'])->name('settings.inventory-audit.export');
     Route::post('/settings/danger/{action}', [SettingsController::class, 'dangerAction'])->name('settings.danger');
 });
 

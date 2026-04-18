@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class SettingsController extends Controller
@@ -169,5 +170,136 @@ class SettingsController extends Controller
                 'message' => $e->getMessage(),
             ], 500);
         }
+    }
+
+    public function inventoryAudit(Request $request)
+    {
+        $filters = $request->validate([
+            'pool' => 'nullable|string|in:resto,kitchen',
+            'or_number' => 'nullable|string|max:64',
+            'ingredient' => 'nullable|string|max:255',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+            'limit' => 'nullable|integer|min:10|max:500',
+        ]);
+
+        $limit = (int) ($filters['limit'] ?? 100);
+
+        $rows = $this->buildInventoryAuditQuery($filters)
+            ->orderByDesc('scb.created_at')
+            ->limit($limit)
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'rows' => $rows,
+        ]);
+    }
+
+    public function exportInventoryAuditCsv(Request $request)
+    {
+        $filters = $request->validate([
+            'pool' => 'nullable|string|in:resto,kitchen',
+            'or_number' => 'nullable|string|max:64',
+            'ingredient' => 'nullable|string|max:255',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+        ]);
+
+        $rows = $this->buildInventoryAuditQuery($filters)
+            ->orderByDesc('scb.created_at')
+            ->get();
+
+        $filename = 'inventory-audit-' . now()->format('Ymd_His') . '.csv';
+
+        return response()->streamDownload(function () use ($rows) {
+            $handle = fopen('php://output', 'w');
+            fputcsv($handle, [
+                'Counted At',
+                'Count Date',
+                'Pool',
+                'OR Number',
+                'Ingredient',
+                'Previous Stock',
+                'Counted Stock',
+                'Variance',
+                'Mode',
+                'Counted By',
+                'Notes',
+                'Batch ID',
+            ]);
+
+            foreach ($rows as $row) {
+                fputcsv($handle, [
+                    $row->counted_at,
+                    $row->count_date,
+                    strtoupper((string) $row->pool_code),
+                    $row->or_number,
+                    $row->ingredient_name,
+                    $row->previous_stock,
+                    $row->counted_stock,
+                    $row->variance,
+                    ((int) $row->items_in_batch > 1 ? 'BULK' : 'SINGLE'),
+                    $row->counted_by,
+                    $row->notes,
+                    $row->batch_id,
+                ]);
+            }
+
+            fclose($handle);
+        }, $filename, [
+            'Content-Type' => 'text/csv',
+        ]);
+    }
+
+    private function buildInventoryAuditQuery(array $filters)
+    {
+        $batchSizes = DB::table('stock_count_batch_items')
+            ->select('stock_count_batch_id', DB::raw('COUNT(*) as items_in_batch'))
+            ->groupBy('stock_count_batch_id');
+
+        $query = DB::table('stock_count_batch_items as sbi')
+            ->join('stock_count_batches as scb', 'scb.id', '=', 'sbi.stock_count_batch_id')
+            ->join('ingredients as ing', 'ing.id', '=', 'sbi.ingredient_id')
+            ->leftJoin('users as u', 'u.id', '=', 'scb.user_id')
+            ->leftJoinSub($batchSizes, 'batch_sizes', function ($join) {
+                $join->on('batch_sizes.stock_count_batch_id', '=', 'scb.id');
+            })
+            ->select([
+                'scb.id as batch_id',
+                'scb.created_at as counted_at',
+                'scb.count_date',
+                'scb.inventory_pool_code as pool_code',
+                'scb.or_number',
+                'scb.notes',
+                'ing.name as ingredient_name',
+                'sbi.current_stock as previous_stock',
+                'sbi.actual_counted_stock as counted_stock',
+                'sbi.variance',
+                DB::raw('COALESCE(batch_sizes.items_in_batch, 1) as items_in_batch'),
+                DB::raw('COALESCE(u.name, "System") as counted_by'),
+            ]);
+
+        if (!empty($filters['pool'])) {
+            $query->where('scb.inventory_pool_code', $filters['pool']);
+        }
+
+        if (!empty($filters['or_number'])) {
+            $query->where('scb.or_number', 'like', '%' . trim((string) $filters['or_number']) . '%');
+        }
+
+        if (!empty($filters['ingredient'])) {
+            $query->where('ing.name', 'like', '%' . trim((string) $filters['ingredient']) . '%');
+        }
+
+        if (!empty($filters['from_date'])) {
+            $query->whereDate('scb.count_date', '>=', $filters['from_date']);
+        }
+
+        if (!empty($filters['to_date'])) {
+            $query->whereDate('scb.count_date', '<=', $filters['to_date']);
+        }
+
+        return $query;
     }
 }

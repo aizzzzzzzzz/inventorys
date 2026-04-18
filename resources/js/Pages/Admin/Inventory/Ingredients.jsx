@@ -18,7 +18,7 @@ import {
     Users,
     DollarSign,
 } from 'lucide-react';
-import { todayPH } from '@/utils/phTime';
+import { formatPHDate, formatPHDateTime, todayPH } from '@/utils/phTime';
 
 // Helper to get CSRF token
 const getCsrfToken = () => {
@@ -89,7 +89,6 @@ export default function Ingredients({
     
     const updateSearchRef = useRef(null);
     const updateDropdownRef = useRef(null);
-    const [lastSavedBatchId, setLastSavedBatchId] = useState(null);
 
     // Close dropdown when clicking outside
     useEffect(() => {
@@ -165,10 +164,13 @@ export default function Ingredients({
                     'Accept': 'application/json',
                 },
                 body: JSON.stringify({
+                    or_number: updateOrNumber.trim(),
+                    count_date: updateCountDate,
+                    notes: updateNotes || null,
                     ingredients: [{
                         id: updateSelected.id,
                         quantity: parseFloat(updateNewQty),
-                        notes: `OR: ${updateOrNumber.trim()} | Date: ${updateCountDate}${updateNotes ? ` | ${updateNotes}` : ''}`,
+                        notes: updateNotes || null,
                     }],
                 }),
             });
@@ -186,10 +188,13 @@ export default function Ingredients({
                             'Accept': 'application/json',
                         },
                         body: JSON.stringify({
+                            or_number: updateOrNumber.trim(),
+                            count_date: updateCountDate,
+                            notes: updateNotes || null,
                             ingredients: [{
                                 id: updateSelected.id,
                                 quantity: parseFloat(updateNewQty),
-                                notes: `OR: ${updateOrNumber.trim()} | Date: ${updateCountDate}${updateNotes ? ` | ${updateNotes}` : ''}`,
+                                notes: updateNotes || null,
                             }],
                         }),
                     });
@@ -285,7 +290,6 @@ export default function Ingredients({
                         setIngredients(data.ingredients);
                         setShowUpdateModal(false);
                         setBulkUpdates([]);
-                        setLastSavedBatchId(data.stock_count_batch_id || null);
                         showNotification('Stock updated successfully');
                     } else {
                         showNotification(data.message || 'Failed to update stock', 'error');
@@ -300,7 +304,6 @@ export default function Ingredients({
                 setIngredients(data.ingredients);
                 setShowUpdateModal(false);
                 setBulkUpdates([]);
-                setLastSavedBatchId(data.stock_count_batch_id || null);
                 showNotification('Stock updated successfully');
             } else {
                 showNotification(data.message || 'Failed to update stock', 'error');
@@ -319,10 +322,6 @@ export default function Ingredients({
     useEffect(() => {
         setIngredients(initialIngredients || []);
     }, [initialIngredients]);
-
-    useEffect(() => {
-        setLastSavedBatchId(null);
-    }, [activePool]);
 
     // Filter ingredients (main table)
     const filteredIngredients = ingredients.filter(ing =>
@@ -359,6 +358,18 @@ export default function Ingredients({
     const showNotification = (message, type = 'success') => {
         setNotification({ message, type });
         setTimeout(() => setNotification(null), 3000);
+    };
+
+    const formatLastOrTimestamp = (ingredient) => {
+        if (ingredient?.last_counted_at) {
+            return `${formatPHDateTime(ingredient.last_counted_at)} PH`;
+        }
+
+        if (ingredient?.last_count_date) {
+            return formatPHDate(ingredient.last_count_date);
+        }
+
+        return '';
     };
 
     const getCsrfToken = () =>
@@ -618,18 +629,6 @@ export default function Ingredients({
         window.location.href = `/admin/inventory/reports/export-usage?period=${period}&pool=${encodeURIComponent(activePool)}`;
     };
 
-    const exportStockTemplate = () => {
-        window.location.href = `/admin/inventory/reports/export-stock-template?pool=${encodeURIComponent(activePool)}`;
-    };
-
-    const exportFinalizedStock = () => {
-        if (!lastSavedBatchId) {
-            showNotification('No finalized stock count to export yet', 'error');
-            return;
-        }
-        window.location.href = `/admin/inventory/reports/export-stock-final/${lastSavedBatchId}?pool=${encodeURIComponent(activePool)}`;
-    };
-
     return (
         <div className="space-y-6">
             {/* Notifications */}
@@ -648,11 +647,10 @@ export default function Ingredients({
             )}
 
             {/* Header */}
-            <div className="space-y-3">
-                <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-
-                    <div className="flex flex-wrap gap-2 items-center">
-                        <div className="flex items-center border border-emerald-200 bg-emerald-50 rounded-lg overflow-hidden">
+            <div className="space-y-4">
+                <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3">
+                    <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                        <div className="inline-flex w-fit items-center rounded-lg border border-gray-200 bg-white p-1">
                             {[
                                 { value: 'daily', label: 'Daily' },
                                 { value: 'week', label: 'Weekly' },
@@ -661,10 +659,10 @@ export default function Ingredients({
                                 <button
                                     key={option.value}
                                     onClick={() => setUsagePeriod(option.value)}
-                                    className={`px-3 py-2 text-sm font-medium transition-colors ${
+                                    className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                                         usagePeriod === option.value
-                                            ? 'bg-emerald-600 text-white'
-                                            : 'text-emerald-700 hover:bg-emerald-100'
+                                            ? 'bg-gray-900 text-white shadow-sm'
+                                            : 'text-gray-600 hover:bg-gray-100'
                                     }`}
                                 >
                                     {option.label}
@@ -672,59 +670,41 @@ export default function Ingredients({
                             ))}
                         </div>
 
-                        <button
-                            onClick={exportUsageReport}
-                            className="px-4 py-2 bg-emerald-100 text-emerald-700 rounded-lg hover:bg-emerald-200 flex items-center gap-2"
-                        >
-                            <Download className="h-4 w-4" />
-                            Export Usage
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                onClick={exportUsageReport}
+                                className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100"
+                            >
+                                <Download className="h-4 w-4" />
+                                Export Usage
+                            </button>
 
-                        <button
-                            onClick={exportIngredients}
-                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-2"
-                        >
-                            <Download className="h-4 w-4" />
-                            Export List
-                        </button>
+                            <button
+                                onClick={exportIngredients}
+                                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                            >
+                                <Download className="h-4 w-4" />
+                                Export List
+                            </button>
 
-                        <button
-                            onClick={exportStockTemplate}
-                            className="px-4 py-2 bg-indigo-100 text-indigo-700 rounded-lg hover:bg-indigo-200 flex items-center gap-2"
-                        >
-                            <Download className="h-4 w-4" />
-                            Count Template
-                        </button>
+                            <button
+                                onClick={() => openUpdateModal('single')}
+                                className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-amber-600"
+                            >
+                                <Zap className="h-4 w-4" />
+                                Quick Update
+                            </button>
 
-                        <button
-                            onClick={exportFinalizedStock}
-                            disabled={!lastSavedBatchId}
-                            className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                            <Download className="h-4 w-4" />
-                            Finalized Count
-                        </button>
-
-                        {/* Quick Update Button */}
-                        <button
-                            onClick={() => openUpdateModal('single')}
-                            className="px-4 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 flex items-center gap-2"
-                        >
-                            <Zap className="h-4 w-4" />
-                            Quick Update
-                        </button>
-
-                        <button
-                            onClick={() => setShowAddModal(true)}
-                            className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2"
-                        >
-                            <Plus className="h-4 w-4" />
-                            Add Product
-                        </button>
+                            <button
+                                onClick={() => setShowAddModal(true)}
+                                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700"
+                            >
+                                <Plus className="h-4 w-4" />
+                                Add Product
+                            </button>
+                        </div>
                     </div>
                 </div>
-
-                <p className="text-xs text-gray-500">Usage export default: Daily</p>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
@@ -797,7 +777,14 @@ export default function Ingredients({
                             return (
                                 <tr key={ingredient.id} className="hover:bg-gray-50">
                                     <td className="px-6 py-4">
-                                        <div className="font-medium text-gray-900">{ingredient.name}</div>
+                                        <div className="space-y-1">
+                                            <div className="font-medium text-gray-900">{ingredient.name}</div>
+                                            <div className="text-xs text-gray-500">
+                                                {ingredient.last_or_number
+                                                    ? `Last OR: ${ingredient.last_or_number}${formatLastOrTimestamp(ingredient) ? ` • ${formatLastOrTimestamp(ingredient)}` : ''}`
+                                                    : 'Last OR: —'}
+                                            </div>
+                                        </div>
                                     </td>
                                     <td className="px-6 py-4 text-gray-600">{ingredient.unit}</td>
                                     <td className="px-6 py-4">

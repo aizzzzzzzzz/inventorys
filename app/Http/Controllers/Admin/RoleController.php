@@ -94,14 +94,6 @@ class RoleController extends Controller
             return redirect()->route('admin.roles.index');
         }
 
-        if ($user->isAdmin()) {
-            if (! $user->is_active) {
-                $user->forceFill(['is_active' => true])->save();
-            }
-
-            return redirect()->route('admin.roles.index');
-        }
-
         $user->forceFill([
             'is_active' => ! $user->is_active,
         ])->save();

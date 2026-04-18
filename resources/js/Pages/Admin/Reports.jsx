@@ -56,6 +56,10 @@ export default function Reports({
     const [transactionStats, setTransactionStats] = useState([]);
     const [groupBy, setGroupBy] = useState('day');
     const [loadingStats, setLoadingStats] = useState(false);
+    const [showDateDropdown, setShowDateDropdown] = useState(false);
+    const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
+    const [customDateFrom, setCustomDateFrom] = useState('');
+    const [customDateTo, setCustomDateTo] = useState('');
     const abortControllerRef = useRef(null);
     
     const dateRange = {
