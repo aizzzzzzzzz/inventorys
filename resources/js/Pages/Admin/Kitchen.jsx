@@ -51,6 +51,7 @@ import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isToday, isSameDay } from 'date-fns';
 import { nowPH, formatPHTime, toDate } from '@/utils/phTime';
+import { useKitchenOrders } from '@/hooks/useReverb';
 
 // Helper to get CSRF token
 const getCsrfToken = () => {
@@ -524,6 +525,53 @@ export default function Kitchen({ orders = [], hasNewOrder: initialHasNewOrder, 
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
     };
   }, [pollForUpdates]);
+
+  // WebSocket real-time updates
+  const handleNewOrder = useCallback((order) => {
+    if (!order || !order.id) return;
+    
+    // Add to seen IDs to prevent duplicate notification
+    if (!seenOrderIdsRef.current.has(order.id)) {
+      seenOrderIdsRef.current.add(order.id);
+      notifiedOrderIdsRef.current.add(order.id);
+      
+      // Play alarm for new order
+      if (soundEnabledRef.current && audioSystemReadyRef.current) {
+        playAlarm();
+        showNotification('🔔 New Order!', `Order #${order.txn_number || order.id} arrived`, 'success');
+      }
+      
+      // Force poll to refresh the list
+      pollForUpdates();
+    }
+  }, [playAlarm]);
+
+  const handleStatusChange = useCallback((data) => {
+    if (!data || !data.id) return;
+    
+    // Update the local order status
+    setKitchenOrders(prev => prev.map(order => {
+      if (order.id !== data.id) return order;
+      
+      // Update kitchen_status based on the event
+      const updatedItems = (order.items || []).map(item => {
+        if (data.item_id && item.id === data.item_id) {
+          return { ...item, kitchen_status: data.status };
+        }
+        return item;
+      });
+      
+      return { 
+        ...order, 
+        kitchen_status: data.status,
+        items: updatedItems 
+      };
+    }));
+    
+    console.log('[Kitchen] Order status updated from WebSocket:', data.id, data.status);
+  }, []);
+
+  useKitchenOrders(handleNewOrder, handleStatusChange);
 
   // Handle filter change
   const handleFilterChange = (filter) => {

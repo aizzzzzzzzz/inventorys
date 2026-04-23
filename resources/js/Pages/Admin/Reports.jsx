@@ -1,683 +1,540 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+// Reports.jsx
+import React, { useState, useEffect } from 'react';
 import { Head, router } from '@inertiajs/react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import {
-    LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
-    Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area
-} from 'recharts';
-import {
-    Calendar, Download, TrendingUp, TrendingDown, DollarSign,
-    ShoppingBag, Package, ArrowUpRight, ArrowDownRight,
-    BarChart2, LineChart as LineChartIcon, PieChart as PieChartIcon,
-    Wallet, Percent, Database, RefreshCw,
-    User, Home, Clock, AlertCircle,
-    Coffee, Utensils, Beer, Wine, Pizza, Sandwich,
-    Hash, Building2, Heart, FileText
+    Calendar,
+    ChevronDown,
+    RefreshCw,
+    Download,
+    TrendingUp,
+    DollarSign,
+    ShoppingBag,
+    Package,
+    BarChart3,
+    FileText,
+    X
 } from 'lucide-react';
-import axios from 'axios';
 
+// Format currency in Philippine Peso
 const formatPeso = (amount) => {
     if (amount === null || amount === undefined) return '₱0.00';
     return `₱${parseFloat(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
 };
 
+// Format number with commas
 const formatNumber = (num) => {
     if (num === null || num === undefined) return '0';
     return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
-const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16'];
+// Date range options
+const dateRangeOptions = [
+    { value: 'today', label: 'Today', icon: Calendar },
+    { value: 'yesterday', label: 'Yesterday', icon: Calendar },
+    { value: 'this_week', label: 'This Week', icon: Calendar },
+    { value: 'last_week', label: 'Last Week', icon: Calendar },
+    { value: 'this_month', label: 'This Month', icon: Calendar },
+    { value: 'last_month', label: 'Last Month', icon: Calendar },
+    { value: 'custom', label: 'Custom Range', icon: Calendar },
+];
 
-const getItemIcon = (itemName) => {
-    const name = itemName.toLowerCase();
-    if (name.includes('coffee')) return <Coffee className="w-4 h-4" />;
-    if (name.includes('pizza')) return <Pizza className="w-4 h-4" />;
-    if (name.includes('sandwich') || name.includes('burger')) return <Sandwich className="w-4 h-4" />;
-    if (name.includes('beer')) return <Beer className="w-4 h-4" />;
-    if (name.includes('wine')) return <Wine className="w-4 h-4" />;
-    return <Utensils className="w-4 h-4" />;
-};
+// CreditCard icon component
+const CreditCard = (props) => (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+        <rect width="20" height="14" x="2" y="5" rx="2" />
+        <line x1="2" x2="22" y1="10" y2="10" />
+    </svg>
+);
 
-export default function Reports({
-    metrics = {},
-    revenueVsCogsData = [],
-    profitMarginTrend = [],
+export default function Reports({ 
+    auth, 
+    stats = {},
+    salesData = [],
     topItems = [],
-    inventoryValuation = {},
-    filters = {},
-    recentTransactions = [],
-    salesRecords = [],
     paymentMethods = [],
     orderTypes = [],
-    stockAlerts = [],
-    expensesData = [],
-    topSellingItems = []
+    filters = {} 
 }) {
-    const [transactionStats, setTransactionStats] = useState([]);
-    const [groupBy, setGroupBy] = useState('day');
-    const [loadingStats, setLoadingStats] = useState(false);
-    const [showDateDropdown, setShowDateDropdown] = useState(false);
+    const [dateRange, setDateRange] = useState(filters?.range || 'today');
+    const [customDateFrom, setCustomDateFrom] = useState(filters?.from || '');
+    const [customDateTo, setCustomDateTo] = useState(filters?.to || '');
     const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
-    const [customDateFrom, setCustomDateFrom] = useState('');
-    const [customDateTo, setCustomDateTo] = useState('');
-    const abortControllerRef = useRef(null);
+    const [showDateDropdown, setShowDateDropdown] = useState(false);
+    const [isLoading, setIsLoading] = useState(false);
+    const [reportType, setReportType] = useState('sales');
     
-    const dateRange = {
-        start: filters?.start_date || new Date().toISOString().split('T')[0],
-        end: filters?.end_date || new Date().toISOString().split('T')[0],
-    };
-
-    useEffect(() => {
-        if (abortControllerRef.current) {
-            abortControllerRef.current.abort();
-        }
-        fetchTransactionStats();
-        
-        return () => {
-            if (abortControllerRef.current) {
-                abortControllerRef.current.abort();
-            }
-        };
-    }, [groupBy]);
-
-    const fetchTransactionStats = async () => {
-        setLoadingStats(true);
-        abortControllerRef.current = new AbortController();
-        
-        try {
-            const response = await axios.get('/admin/reports/transaction-stats', {
-                params: {
-                    start_date: dateRange.start,
-                    end_date: dateRange.end,
-                    group_by: groupBy,
-                },
-                signal: abortControllerRef.current.signal,
-            });
-            setTransactionStats(response.data.stats || []);
-        } catch (error) {
-            if (error.name !== 'AbortError' && error.response?.status !== 500) {
-                console.error('Error fetching transaction stats:', error);
-            }
-            setTransactionStats([]);
-        } finally {
-            setLoadingStats(false);
-        }
-    };
-
-    const dateRangeOptions = [
-        { value: 'today', label: 'Today' },
-        { value: 'yesterday', label: 'Yesterday' },
-        { value: 'this_week', label: 'This Week' },
-        { value: 'last_week', label: 'Last Week' },
-        { value: 'this_month', label: 'This Month' },
-        { value: 'last_month', label: 'Last Month' },
-        { value: 'custom', label: 'Custom Range' },
-    ];
-
+    const selectedRangeLabel = dateRangeOptions.find(opt => opt.value === dateRange)?.label || 'Today';
+    
     const handleDateRangeChange = (range) => {
+        setDateRange(range);
         setShowDateDropdown(false);
         
         if (range === 'custom') {
             setShowCustomDatePicker(true);
-            return;
+        } else {
+            router.get('/admin/reports', { 
+                range,
+                type: reportType
+            }, { 
+                preserveState: true,
+                onStart: () => setIsLoading(true),
+                onFinish: () => setIsLoading(false)
+            });
         }
-
-        let start = new Date();
-        let end = new Date();
-
-        switch (range) {
-            case 'today': break;
-            case 'yesterday':
-                start = new Date(); start.setDate(start.getDate() - 1);
-                end = new Date(start);
-                break;
-            case 'this_week':
-                start = new Date(); start.setDate(start.getDate() - start.getDay() + 1);
-                break;
-            case 'last_week':
-                start = new Date(); start.setDate(start.getDate() - start.getDay() - 6);
-                end = new Date(); end.setDate(end.getDate() - end.getDay());
-                break;
-            case 'this_month':
-                start = new Date(start.getFullYear(), start.getMonth(), 1);
-                break;
-            case 'last_month':
-                start = new Date(start.getFullYear(), start.getMonth() - 1, 1);
-                end = new Date(start.getFullYear(), start.getMonth(), 0);
-                break;
-        }
-
-        router.get('/admin/reports', {
-            start_date: start.toISOString().split('T')[0],
-            end_date: end.toISOString().split('T')[0],
-        }, { preserveState: true });
     };
-
+    
     const applyCustomDateRange = () => {
         if (customDateFrom && customDateTo) {
             setShowCustomDatePicker(false);
-            router.get('/admin/reports', {
-                start_date: customDateFrom,
-                end_date: customDateTo,
-            }, { preserveState: true });
+            router.get('/admin/reports', { 
+                range: 'custom',
+                from: customDateFrom,
+                to: customDateTo,
+                type: reportType
+            }, { 
+                preserveState: true,
+                onStart: () => setIsLoading(true),
+                onFinish: () => setIsLoading(false)
+            });
         }
     };
-
-    const revenueCompositionData = useMemo(() => {
-        const cogs = parseFloat(metrics?.total_cogs || 0);
-        const profit = parseFloat(metrics?.gross_profit || 0);
-        return [
-            { name: 'COGS', value: cogs },
-            { name: 'Profit', value: profit }
-        ].filter(item => item.value > 0);
-    }, [metrics]);
-
-    const topItemsChartData = useMemo(() => {
-        return (topItems || []).slice(0, 8).map(item => ({
-            name: item.item_name?.length > 15 ? item.item_name.substring(0, 15) + '...' : item.item_name,
-            fullName: item.item_name,
-            profit: parseFloat(item.gross_profit || 0),
-            revenue: parseFloat(item.total_revenue || 0),
-            margin: parseFloat(item.profit_margin || 0)
-        }));
-    }, [topItems]);
-
-    const topSellingItemsChartData = useMemo(() => {
-        return (topSellingItems || []).slice(0, 5).map(item => ({
-            name: item.name?.length > 20 ? item.name.substring(0, 20) + '...' : item.name,
-            revenue: parseFloat(item.total_revenue) || 0,
-            quantity: parseInt(item.total_quantity) || 0,
-        }));
-    }, [topSellingItems]);
+    
+    const handleReportTypeChange = (type) => {
+        setReportType(type);
+        router.get('/admin/reports', { 
+            range: dateRange,
+            from: customDateFrom,
+            to: customDateTo,
+            type
+        }, { 
+            preserveState: true,
+            onStart: () => setIsLoading(true),
+            onFinish: () => setIsLoading(false)
+        });
+    };
+    
+    const handleRefresh = () => {
+        router.reload({ 
+            only: ['stats', 'salesData', 'topItems', 'paymentMethods', 'orderTypes'],
+            onStart: () => setIsLoading(true),
+            onFinish: () => setIsLoading(false)
+        });
+    };
+    
+    const handleExport = (format = 'pdf') => {
+        const params = new URLSearchParams({
+            range: dateRange,
+            type: reportType,
+            format,
+            ...(dateRange === 'custom' && { from: customDateFrom, to: customDateTo })
+        });
+        
+        window.open(`/admin/reports/export?${params.toString()}`, '_blank');
+    };
+    
+    useEffect(() => {
+        const handleClickOutside = (event) => {
+            if (showDateDropdown && !event.target.closest('.relative')) {
+                setShowDateDropdown(false);
+            }
+        };
+        
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, [showDateDropdown]);
+    
+    const totalRevenue = stats.totalRevenue || 0;
+    const totalOrders = stats.totalOrders || 0;
+    const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+    const totalItemsSold = stats.totalItemsSold || 0;
+    
+    const reportTypeOptions = [
+        { value: 'sales', label: 'Sales Report', icon: DollarSign, color: 'blue' },
+        { value: 'items', label: 'Items Report', icon: Package, color: 'emerald' },
+        { value: 'payments', label: 'Payment Methods', icon: CreditCard, color: 'purple' },
+        { value: 'orders', label: 'Order Types', icon: ShoppingBag, color: 'amber' },
+    ];
 
     return (
-        <>
-            <Head title="Reports & Analytics" />
-            <AdminLayout>
-                <div className="p-6">
-                    {/* Header */}
-                    <div className="mb-8">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <h1 className="text-2xl font-bold text-gray-900">Reports & Analytics</h1>
-                                <p className="text-sm text-gray-500 mt-1">Business performance insights and analytics</p>
-                            </div>
-
-                            <div className="flex items-center gap-3">
-                                {/* Group By Toggle */}
-                                <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-300 p-1">
-                                    <span className="text-sm text-gray-600 px-2">Group by:</span>
-                                    {['day', 'week', 'month'].map((type) => (
+        <AdminLayout auth={auth}>
+            <Head title="Reports" />
+            
+            {isLoading && (
+                <div className="fixed inset-0 bg-black/20 flex items-center justify-center z-50">
+                    <div className="bg-white p-6 rounded-xl shadow-2xl">
+                        <div className="animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent mx-auto"></div>
+                        <p className="text-sm text-gray-600 mt-3">Loading reports...</p>
+                    </div>
+                </div>
+            )}
+            
+            <div className="mb-6">
+                <div className="flex items-center justify-between">
+                    <div>
+                        <h1 className="text-xl font-bold text-gray-900 tracking-tight">Reports & Analytics</h1>
+                        <p className="text-sm text-gray-400 mt-0.5">Detailed insights and performance metrics</p>
+                    </div>
+                    
+                    <div className="flex items-center gap-3">
+                        <div className="relative">
+                            <button
+                                onClick={() => setShowDateDropdown(!showDateDropdown)}
+                                className="flex items-center gap-2 px-3.5 py-2 bg-white border border-gray-200 rounded-xl hover:border-gray-300 transition-colors text-sm"
+                            >
+                                <Calendar className="w-4 h-4 text-gray-500" />
+                                <span className="text-sm font-medium text-gray-700">{selectedRangeLabel}</span>
+                                <ChevronDown className="w-4 h-4 text-gray-500" />
+                            </button>
+                            
+                            {showDateDropdown && (
+                                <div className="absolute right-0 mt-2 w-48 bg-white rounded-xl shadow-2xl border border-gray-200 z-40 py-1">
+                                    {dateRangeOptions.map((option) => (
                                         <button
-                                            key={type}
-                                            onClick={() => setGroupBy(type)}
-                                            className={`px-3 py-1.5 text-sm rounded-md transition-all capitalize ${
-                                                groupBy === type
-                                                    ? 'bg-white text-gray-900 shadow-sm font-medium'
-                                                    : 'text-gray-600 hover:text-gray-900'
+                                            key={option.value}
+                                            onClick={() => handleDateRangeChange(option.value)}
+                                            className={`w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 ${
+                                                dateRange === option.value ? 'bg-blue-50 text-blue-600' : 'text-gray-700'
                                             }`}
                                         >
-                                            {type}
+                                            <option.icon className="w-4 h-4" />
+                                            {option.label}
                                         </button>
                                     ))}
-                                    <button
-                                        onClick={fetchTransactionStats}
-                                        disabled={loadingStats}
-                                        className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
-                                    >
-                                        <RefreshCw className={`w-4 h-4 ${loadingStats ? 'animate-spin' : ''}`} />
-                                    </button>
                                 </div>
-
-                                {/* Export Button */}
-                                <button
-                                    onClick={() => window.print()}
-                                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
-                                >
-                                    <Download className="w-4 h-4" />
-                                    Export PDF
-                                </button>
-                            </div>
+                            )}
                         </div>
-                    </div>
-
-                    {/* Stock Alerts */}
-                    {stockAlerts && stockAlerts.length > 0 && (
-                        <div className="mb-8">
-                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-4">
-                                <div className="p-3 bg-amber-100 rounded-lg">
-                                    <AlertCircle className="w-5 h-5 text-amber-600" />
+                        
+                        {showCustomDatePicker && (
+                            <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+                                <div className="bg-white rounded-xl shadow-2xl p-6 max-w-md w-full">
+                                    <h3 className="text-lg font-semibold text-gray-900 mb-4">Select Date Range</h3>
+                                    <div className="space-y-4">
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-1">From</label>
+                                            <input
+                                                type="date"
+                                                value={customDateFrom}
+                                                onChange={(e) => setCustomDateFrom(e.target.value)}
+                                                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-1">To</label>
+                                            <input
+                                                type="date"
+                                                value={customDateTo}
+                                                onChange={(e) => setCustomDateTo(e.target.value)}
+                                                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div className="flex gap-3 pt-4">
+                                            <button onClick={() => setShowCustomDatePicker(false)} className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50">Cancel</button>
+                                            <button onClick={applyCustomDateRange} className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Apply</button>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div className="flex-1">
-                                    <p className="font-medium text-amber-800">
-                                        {stockAlerts.length} {stockAlerts.length === 1 ? 'item' : 'items'} low in stock
-                                    </p>
-                                    <p className="text-sm text-amber-600 mt-1">Restock soon to avoid running out</p>
-                                </div>
-                                <button 
-                                    onClick={() => router.get('/admin/inventory')}
-                                    className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 text-sm font-medium"
-                                >
-                                    View Inventory
-                                </button>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Metrics Cards */}
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-blue-50 rounded-lg">
-                                    <DollarSign className="w-5 h-5 text-blue-600" />
-                                </div>
-                                <span className="text-xs font-medium text-blue-600 bg-blue-50 px-2 py-1 rounded-full">Revenue</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.total_revenue || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">Total sales</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-red-50 rounded-lg">
-                                    <Package className="w-5 h-5 text-red-600" />
-                                </div>
-                                <span className="text-xs font-medium text-red-600 bg-red-50 px-2 py-1 rounded-full">COGS</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.total_cogs || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">{((metrics?.total_cogs / metrics?.total_revenue * 100) || 0).toFixed(1)}% of revenue</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-green-50 rounded-lg">
-                                    <TrendingUp className="w-5 h-5 text-green-600" />
-                                </div>
-                                <span className="text-xs font-medium text-green-600 bg-green-50 px-2 py-1 rounded-full">Profit</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.gross_profit || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">Gross profit</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-purple-50 rounded-lg">
-                                    <Percent className="w-5 h-5 text-purple-600" />
-                                </div>
-                                <span className="text-xs font-medium text-purple-600 bg-purple-50 px-2 py-1 rounded-full">Margin</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{(metrics?.profit_margin || 0).toFixed(2)}%</p>
-                            <p className="text-xs text-gray-500 mt-1">Profit margin</p>
-                        </div>
-                    </div>
-
-                    {/* Transaction Count Table - Moved to Top */}
-                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
-                        <div className="flex items-center justify-between mb-4">
-                            <div>
-                                <h3 className="text-base font-semibold text-gray-900">Transaction Count</h3>
-                                <p className="text-gray-500 text-sm mt-0.5">
-                                    {groupBy === 'day' ? 'Today\'s transactions' : groupBy === 'week' ? 'This week\'s transactions' : 'This month\'s transactions'}
-                                </p>
-                            </div>
-                            <button
-                                onClick={fetchTransactionStats}
-                                disabled={loadingStats}
-                                className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
-                            >
-                                <RefreshCw className={`w-4 h-4 ${loadingStats ? 'animate-spin' : ''}`} />
-                            </button>
-                        </div>
-
-                        {loadingStats ? (
-                            <div className="flex items-center justify-center py-12">
-                                <RefreshCw className="w-6 h-6 animate-spin text-gray-400" />
-                                <span className="ml-2 text-gray-500">Loading...</span>
-                            </div>
-                        ) : transactionStats.length === 0 ? (
-                            <div className="text-center py-12 text-gray-400">
-                                <ShoppingBag className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                <p className="text-sm">No transactions found</p>
-                            </div>
-                        ) : (
-                            <div className="overflow-x-auto">
-                                <table className="min-w-full">
-                                    <thead>
-                                        <tr className="bg-gray-50 border-b border-gray-200">
-                                            {groupBy === 'day' ? (
-                                                // Day view - Individual transactions
-                                                <>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">#</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Transaction ID</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date & Time</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Amount</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Payment</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                                                </>
-                                            ) : (
-                                                // Week/Month view - Daily summary
-                                                <>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">#</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Day</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Transactions</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Total Amount</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Avg per Transaction</th>
-                                                </>
-                                            )}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-200">
-                                        {transactionStats.map((stat, idx) => (
-                                            <tr key={idx} className="hover:bg-gray-50">
-                                                {groupBy === 'day' ? (
-                                                    // Day view - Individual transactions
-                                                    <>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                                                                {idx + 1}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="font-mono font-medium text-gray-900">{stat.txn_number || 'TXN-' + stat.id}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <div className="flex items-center gap-1">
-                                                                {stat.is_hotel && <Building2 className="w-3 h-3 text-amber-600" />}
-                                                                <span className="text-gray-900">{stat.customer_name || 'Walk-in Customer'}</span>
-                                                            </div>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <div className="flex items-center gap-1">
-                                                                <Clock className="w-3 h-3 text-gray-400" />
-                                                                <span className="text-gray-600">
-                                                                    {new Date(stat.created_at).toLocaleString('en-US', {
-                                                                        dateStyle: 'medium',
-                                                                        timeStyle: 'short'
-                                                                    })}
-                                                                </span>
-                                                            </div>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="font-bold text-gray-900">{formatPeso(stat.total_amount || 0)}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-xs font-medium">
-                                                                {stat.payment_method || 'Cash'}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">
-                                                                {stat.status || 'Completed'}
-                                                            </span>
-                                                        </td>
-                                                    </>
-                                                ) : (
-                                                    // Week/Month view - Daily summary
-                                                    <>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                                                                {idx + 1}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm font-medium text-gray-900">{stat.display}</td>
-                                                        <td className="px-4 py-3 text-sm text-gray-500">{stat.day_of_week}</td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                                                                {stat.transaction_count}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="font-bold text-gray-900">{formatPeso(stat.total_amount || 0)}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right text-sm text-gray-600">
-                                                            {formatPeso((stat.total_amount || 0) / (stat.transaction_count || 1))}
-                                                        </td>
-                                                    </>
-                                                )}
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
                             </div>
                         )}
-                    </div>
-
-                    {/* Charts Row 1 */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-                        {/* Revenue vs COGS vs Profit */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Revenue vs COGS vs Profit</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Performance breakdown over time</p>
-                                </div>
-                                <BarChart2 className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-64">
-                                {revenueVsCogsData && revenueVsCogsData.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <BarChart data={revenueVsCogsData}>
-                                            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                                            <YAxis tick={{ fontSize: 12 }} tickFormatter={(value) => `₱${(value/1000).toFixed(0)}k`} />
-                                            <Tooltip formatter={(value) => formatPeso(value)} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                                            <Legend />
-                                            <Bar dataKey="revenue" fill="#3B82F6" name="Revenue" radius={[4, 4, 0, 0]} />
-                                            <Bar dataKey="cogs" fill="#EF4444" name="COGS" radius={[4, 4, 0, 0]} />
-                                            <Bar dataKey="profit" fill="#10B981" name="Profit" radius={[4, 4, 0, 0]} />
-                                        </BarChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <div className="text-center">
-                                            <BarChart2 className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                            <p className="text-sm">No data available</p>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Profit Margin Trend */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Profit Margin Trend</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Margin percentage over time</p>
-                                </div>
-                                <LineChartIcon className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-64">
-                                {profitMarginTrend && profitMarginTrend.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <LineChart data={profitMarginTrend}>
-                                            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                                            <YAxis unit="%" tick={{ fontSize: 12 }} />
-                                            <Tooltip formatter={(value) => `${value}%`} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                                            <Legend />
-                                            <Line type="monotone" dataKey="margin" stroke="#8B5CF6" strokeWidth={2} name="Profit Margin %" dot={{ fill: '#8B5CF6', r: 4 }} />
-                                        </LineChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <div className="text-center">
-                                            <LineChartIcon className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                            <p className="text-sm">No data available</p>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Charts Row 2 - Pie Charts */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-                        {/* Payment Methods */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Payment Methods</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Payment distribution</p>
-                                </div>
-                                <PieChartIcon className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {paymentMethods && paymentMethods.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={paymentMethods} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="value">
-                                                {paymentMethods.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatPeso(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Order Types */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Order Types</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Order channel distribution</p>
-                                </div>
-                                <ShoppingBag className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {orderTypes && orderTypes.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={orderTypes} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="value">
-                                                {orderTypes.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatPeso(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Top Selling Items */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Top Selling Items</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">By quantity sold</p>
-                                </div>
-                                <TrendingUp className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {topSellingItemsChartData && topSellingItemsChartData.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={topSellingItemsChartData} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="quantity">
-                                                {topSellingItemsChartData.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatNumber(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Top Selling Items Table */}
-                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-                        <div className="p-6 border-b border-gray-200 bg-gray-50">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2 bg-amber-100 rounded-lg">
-                                    <TrendingUp className="w-5 h-5 text-amber-600" />
-                                </div>
-                                <h3 className="text-lg font-semibold text-gray-900">Top Selling Items</h3>
+                        
+                        <div className="relative group">
+                            <button className="flex items-center gap-2 px-3.5 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors text-sm">
+                                <Download className="w-4 h-4" /> Export <ChevronDown className="w-4 h-4" />
+                            </button>
+                            <div className="absolute right-0 mt-2 w-36 bg-white rounded-xl shadow-2xl border border-gray-200 z-40 py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all">
+                                <button onClick={() => handleExport('pdf')} className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 text-gray-700">📄 Export as PDF</button>
+                                <button onClick={() => handleExport('excel')} className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 text-gray-700">📊 Export as Excel</button>
+                                <button onClick={() => handleExport('csv')} className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 text-gray-700">📑 Export as CSV</button>
                             </div>
                         </div>
                         
-                        <div className="p-6">
-                            {topSellingItems && topSellingItems.length > 0 ? (
-                                <div className="overflow-x-auto">
+                        <button onClick={handleRefresh} className="p-2 bg-white border border-gray-200 rounded-xl hover:border-gray-300 transition-colors" title="Refresh">
+                            <RefreshCw className="w-4 h-4 text-gray-600" />
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+            <div className="mb-6">
+                <div className="flex bg-gray-100 p-1 rounded-xl w-fit">
+                    {reportTypeOptions.map((option) => {
+                        const Icon = option.icon;
+                        return (
+                            <button
+                                key={option.value}
+                                onClick={() => handleReportTypeChange(option.value)}
+                                className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                                    reportType === option.value
+                                        ? `bg-white shadow-sm text-${option.color}-600`
+                                        : 'text-gray-600 hover:text-gray-900'
+                                }`}
+                            >
+                                <Icon className="w-4 h-4" />
+                                {option.label}
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div className="flex items-center justify-between mb-3">
+                        <div className="p-2.5 bg-blue-50 rounded-xl"><DollarSign className="w-4 h-4 text-blue-600" /></div>
+                    </div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Total Revenue</p>
+                    <p className="text-2xl font-bold text-gray-900 tracking-tight">{formatPeso(totalRevenue)}</p>
+                    <p className="text-xs text-gray-400 mt-2">{selectedRangeLabel}</p>
+                </div>
+                
+                <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div className="flex items-center justify-between mb-3">
+                        <div className="p-2.5 bg-emerald-50 rounded-xl"><ShoppingBag className="w-4 h-4 text-emerald-600" /></div>
+                    </div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Total Orders</p>
+                    <p className="text-2xl font-bold text-gray-900 tracking-tight">{formatNumber(totalOrders)}</p>
+                    <p className="text-xs text-gray-400 mt-2">{selectedRangeLabel}</p>
+                </div>
+                
+                <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div className="flex items-center justify-between mb-3">
+                        <div className="p-2.5 bg-purple-50 rounded-xl"><TrendingUp className="w-4 h-4 text-purple-600" /></div>
+                    </div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Avg Order Value</p>
+                    <p className="text-2xl font-bold text-gray-900 tracking-tight">{formatPeso(averageOrderValue)}</p>
+                    <p className="text-xs text-gray-400 mt-2">Per order</p>
+                </div>
+                
+                <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div className="flex items-center justify-between mb-3">
+                        <div className="p-2.5 bg-amber-50 rounded-xl"><Package className="w-4 h-4 text-amber-600" /></div>
+                    </div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Items Sold</p>
+                    <p className="text-2xl font-bold text-gray-900 tracking-tight">{formatNumber(totalItemsSold)}</p>
+                    <p className="text-xs text-gray-400 mt-2">{selectedRangeLabel}</p>
+                </div>
+            </div>
+            
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 overflow-hidden">
+                    <div className="px-5 py-4 border-b border-gray-100">
+                        <div className="flex items-center gap-2.5">
+                            <BarChart3 className="w-4 h-4 text-gray-400" />
+                            <h3 className="text-sm font-semibold text-gray-900">
+                                {reportType === 'sales' && 'Daily Sales Overview'}
+                                {reportType === 'items' && 'Top Selling Items'}
+                                {reportType === 'payments' && 'Payment Method Distribution'}
+                                {reportType === 'orders' && 'Order Type Distribution'}
+                            </h3>
+                        </div>
+                    </div>
+                    
+                    <div className="p-5">
+                        {/* SALES REPORT */}
+                        {reportType === 'sales' && (
+                            <div className="space-y-4">
+                                {salesData.length > 0 ? (
                                     <table className="w-full">
                                         <thead>
                                             <tr className="text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
-                                                <th className="px-4 py-3">Rank</th>
-                                                <th className="px-4 py-3">Item</th>
-                                                <th className="px-4 py-3">Category</th>
-                                                <th className="px-4 py-3 text-right">Quantity</th>
-                                                <th className="px-4 py-3 text-right">Revenue</th>
-                                                <th className="px-4 py-3 text-right">Avg. Price</th>
+                                                <th className="pb-3">Date</th>
+                                                <th className="pb-3 text-right">Orders</th>
+                                                <th className="pb-3 text-right">Items Sold</th>
+                                                <th className="pb-3 text-right">Revenue</th>
                                             </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-gray-200">
-                                            {topSellingItems.map((item, index) => (
-                                                <tr key={item.id || index} className="hover:bg-gray-50">
-                                                    <td className="px-4 py-3">
-                                                        <div className={`w-8 h-8 flex items-center justify-center rounded-full ${
-                                                            index === 0 ? 'bg-yellow-100 text-yellow-800' :
-                                                            index === 1 ? 'bg-gray-100 text-gray-800' :
-                                                            index === 2 ? 'bg-amber-100 text-amber-800' :
-                                                            'bg-blue-100 text-blue-800'
-                                                        } font-bold text-sm`}>
-                                                            #{index + 1}
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <div className="flex items-center gap-3">
-                                                            <div className="p-2 bg-gray-100 rounded-lg">
-                                                                {getItemIcon(item.name)}
-                                                            </div>
-                                                            <div>
-                                                                <p className="font-medium text-gray-900">{item.name}</p>
-                                                                <p className="text-xs text-gray-500">ID: #{item.id?.toString().padStart(4, '0')}</p>
-                                                            </div>
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-sm text-gray-600">{item.category || 'N/A'}</td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="font-medium text-gray-900">{formatNumber(item.total_quantity)}</span>
-                                                        <span className="text-xs text-gray-500 ml-1">units</span>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="font-bold text-green-600">{formatPeso(item.total_revenue)}</span>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="text-gray-700">{formatPeso(item.avg_price)}</span>
-                                                    </td>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {salesData.map((day, index) => (
+                                                <tr key={index}>
+                                                    <td className="py-3 text-sm text-gray-900">{day.date}</td>
+                                                    <td className="py-3 text-sm text-gray-900 text-right">{day.orders}</td>
+                                                    <td className="py-3 text-sm text-gray-900 text-right">{day.items_sold}</td>
+                                                    <td className="py-3 text-sm font-medium text-gray-900 text-right">{formatPeso(day.revenue)}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                        <tfoot className="border-t border-gray-200">
+                                            <tr className="font-semibold">
+                                                <td className="pt-3 text-sm text-gray-900">Total</td>
+                                                <td className="pt-3 text-sm text-gray-900 text-right">{formatNumber(totalOrders)}</td>
+                                                <td className="pt-3 text-sm text-gray-900 text-right">{formatNumber(totalItemsSold)}</td>
+                                                <td className="pt-3 text-sm text-gray-900 text-right">{formatPeso(totalRevenue)}</td>
+                                            </tr>
+                                        </tfoot>
+                                    </table>
+                                ) : (
+                                    <div className="text-center py-12">
+                                        <BarChart3 className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                                        <p className="text-gray-500 font-medium">No sales data available</p>
+                                        <p className="text-sm text-gray-400 mt-1">Try selecting a different date range</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        
+                        {/* ITEMS REPORT */}
+                        {reportType === 'items' && (
+                            <div className="space-y-4">
+                                {topItems && topItems.length > 0 ? (
+                                    <table className="w-full">
+                                        <thead>
+                                            <tr className="text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                <th className="pb-3">#</th>
+                                                <th className="pb-3">Item Name</th>
+                                                <th className="pb-3 text-right">Quantity Sold</th>
+                                                <th className="pb-3 text-right">Revenue</th>
+                                                <th className="pb-3 text-right">Avg Price</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {topItems.map((item, index) => (
+                                                <tr key={item.item_id || index}>
+                                                    <td className="py-3 text-sm text-gray-500">{index + 1}</td>
+                                                    <td className="py-3 text-sm font-medium text-gray-900">{item.item_name}</td>
+                                                    <td className="py-3 text-sm text-gray-900 text-right">{formatNumber(item.quantity)}</td>
+                                                    <td className="py-3 text-sm text-gray-900 text-right">{formatPeso(item.revenue)}</td>
+                                                    <td className="py-3 text-sm text-gray-500 text-right">{formatPeso(item.price)}</td>
                                                 </tr>
                                             ))}
                                         </tbody>
                                     </table>
+                                ) : (
+                                    <div className="text-center py-12">
+                                        <Package className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                                        <p className="text-gray-500 font-medium">No items data available</p>
+                                        <p className="text-sm text-gray-400 mt-1">Try selecting a different date range</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        
+                        {/* PAYMENT METHODS REPORT */}
+                        {reportType === 'payments' && (
+                            <div className="space-y-4">
+                                {paymentMethods && paymentMethods.length > 0 ? (
+                                    <table className="w-full">
+                                        <thead>
+                                            <tr className="text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                <th className="pb-3">Payment Method</th>
+                                                <th className="pb-3 text-right">Orders</th>
+                                                <th className="pb-3 text-right">Total Amount</th>
+                                                <th className="pb-3 text-right">% of Total</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {paymentMethods.map((method, index) => {
+                                                const percentage = totalRevenue > 0 ? ((method.total / totalRevenue) * 100).toFixed(1) : 0;
+                                                return (
+                                                    <tr key={index}>
+                                                        <td className="py-3 text-sm font-medium text-gray-900">{method.method}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{formatNumber(method.order_count)}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{formatPeso(method.total)}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{percentage}%</td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                ) : (
+                                    <div className="text-center py-12">
+                                        <CreditCard className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                                        <p className="text-gray-500 font-medium">No payment data available</p>
+                                        <p className="text-sm text-gray-400 mt-1">Try selecting a different date range</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        
+                        {/* ORDER TYPES REPORT */}
+                        {reportType === 'orders' && (
+                            <div className="space-y-4">
+                                {orderTypes && orderTypes.length > 0 ? (
+                                    <table className="w-full">
+                                        <thead>
+                                            <tr className="text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                <th className="pb-3">Order Type</th>
+                                                <th className="pb-3 text-right">Count</th>
+                                                <th className="pb-3 text-right">Total Amount</th>
+                                                <th className="pb-3 text-right">% of Orders</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {orderTypes.map((type, index) => {
+                                                const typeLabels = {
+                                                    'dine_in': '🍽️ Dine In',
+                                                    'takeout': '🥡 Takeout',
+                                                    'delivery': '🚚 Delivery'
+                                                };
+                                                const displayName = typeLabels[type.order_type] || type.order_type;
+                                                const orderPercentage = totalOrders > 0 ? ((type.count / totalOrders) * 100).toFixed(1) : 0;
+                                                return (
+                                                    <tr key={index}>
+                                                        <td className="py-3 text-sm font-medium text-gray-900">{displayName}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{formatNumber(type.count)}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{formatPeso(type.total)}</td>
+                                                        <td className="py-3 text-sm text-gray-900 text-right">{orderPercentage}%</td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                ) : (
+                                    <div className="text-center py-12">
+                                        <ShoppingBag className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                                        <p className="text-gray-500 font-medium">No order type data available</p>
+                                        <p className="text-sm text-gray-400 mt-1">Try selecting a different date range</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </div>
+                
+                <div className="space-y-5">
+                    <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                        <h3 className="text-sm font-semibold text-gray-900 mb-4">Period Summary</h3>
+                        <div className="space-y-4">
+                            <div className="flex items-center justify-between">
+                                <span className="text-sm text-gray-600">Date Range</span>
+                                <span className="text-sm font-medium text-gray-900">{selectedRangeLabel}</span>
+                            </div>
+                            <div className="border-t border-gray-100 pt-4">
+                                <div className="flex items-center justify-between mb-2">
+                                    <span className="text-sm text-gray-600">Total Revenue</span>
+                                    <span className="text-lg font-bold text-blue-600">{formatPeso(totalRevenue)}</span>
                                 </div>
-                            ) : (
-                                <div className="text-center py-12 text-gray-400">
-                                    <Package className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                    <p className="text-sm">No sales data available</p>
+                                <div className="flex items-center justify-between mb-2">
+                                    <span className="text-sm text-gray-600">Total Orders</span>
+                                    <span className="text-sm font-medium text-gray-900">{formatNumber(totalOrders)}</span>
                                 </div>
-                            )}
+                                <div className="flex items-center justify-between mb-2">
+                                    <span className="text-sm text-gray-600">Items Sold</span>
+                                    <span className="text-sm font-medium text-gray-900">{formatNumber(totalItemsSold)}</span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-sm text-gray-600">Avg Order Value</span>
+                                    <span className="text-sm font-medium text-gray-900">{formatPeso(averageOrderValue)}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                        <h3 className="text-sm font-semibold text-gray-900 mb-4">Quick Actions</h3>
+                        <div className="space-y-2">
+                            <button onClick={() => handleExport('pdf')} className="w-full px-4 py-2.5 bg-gray-50 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors text-sm font-medium flex items-center justify-center gap-2">
+                                <FileText className="w-4 h-4" /> Generate PDF Report
+                            </button>
+                            <button onClick={() => handleExport('excel')} className="w-full px-4 py-2.5 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100 transition-colors text-sm font-medium flex items-center justify-center gap-2">
+                                <Download className="w-4 h-4" /> Export to Excel
+                            </button>
+                            <button onClick={() => window.print()} className="w-full px-4 py-2.5 bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 transition-colors text-sm font-medium flex items-center justify-center gap-2">
+                                🖨️ Print Report
+                            </button>
                         </div>
                     </div>
                 </div>
-            </AdminLayout>
-        </>
+            </div>
+        </AdminLayout>
     );
 }
