@@ -72,8 +72,8 @@ import {
     Play
 } from 'lucide-react';
 import ReceiptPrint from '@/Components/ReceiptPrint';
-import CashDrawerModal from '@/Components/CashDrawerModal';
-import { nowPH, formatPHTime, formatPHDate } from '@/utils/phTime';
+import ShiftReceiptPrint from '@/Components/ShiftReceiptPrint';
+import { nowPH, formatPHTime, formatPHDate, formatPHDateTime } from '@/utils/phTime';
 
 // Category icons mapping
 const categoryIcons = {
@@ -257,10 +257,15 @@ export default function POS({
     const [pendingReceipt, setPendingReceipt] = useState(null);
     const pendingReceiptRef = useRef(null);
 
-    // Cash drawer / shift reconciliation
-    const [cashDrawerMode, setCashDrawerMode] = useState(null); // 'open' | 'close' | null
-    const [cashSession, setCashSession] = useState(null);
-    const [cashLoading, setCashLoading] = useState(false);
+    // Cashier shift (cashier role only)
+    const [cashierShift, setCashierShift] = useState(null);
+    const [shiftModal, setShiftModal] = useState(null); // 'checkin' | 'checkout' | 'expense' | null
+    const [shiftLoading, setShiftLoading] = useState(false);
+    const [shiftError, setShiftError] = useState('');
+    const [shiftReceipt, setShiftReceipt] = useState(null);
+    const [shiftStartingBalance, setShiftStartingBalance] = useState('');
+    const [expenseAmount, setExpenseAmount] = useState('');
+    const [expenseDescription, setExpenseDescription] = useState('');
     const [notification, setNotification] = useState(null);
     const [readyOrderNotifications, setReadyOrderNotifications] = useState([]);
     const [successOrder, setSuccessOrder] = useState(null);
@@ -374,25 +379,29 @@ export default function POS({
         };
     }, []);
 
-    // Check for open cash session on mount — auto-start if none exists
+    // Cashier shift gate: cashier must check in before using POS.
     useEffect(() => {
-        const role = auth?.user?.role;
-        if (!['cashier', 'resto'].includes(role)) return; // only enforce for cashier roles
-        
-        fetch('/cashier/cash-session/current', {
+        const role = (auth?.user?.role || '').toLowerCase();
+        if (role !== 'cashier') return;
+
+        fetch('/cashier/shifts/current', {
             headers: { 'Accept': 'application/json' },
         })
             .then(r => r.json())
             .then(data => {
-                if (data.session) {
-                    // Session already open
-                    setCashSession(data.session);
+                if (data.shift) {
+                    setCashierShift(data.shift);
+                    setShiftModal(null);
                 } else {
-                    // No session - auto-start with fixed float (no modal needed)
-                    autoStartShift();
+                    setCashierShift(null);
+                    setShiftStartingBalance('');
+                    setShiftError('');
+                    setShiftModal('checkin');
                 }
             })
-            .catch(() => {}); // fail silently; don't block POS on network error
+            .catch(() => {
+                // Fail silently; server-side enforcement still blocks order creation.
+            });
     }, []);
 
     // Keep local state synced when Inertia props are refreshed after actions.
@@ -1366,17 +1375,22 @@ const readyKitchenOrder = async (orderId, retryAttempt = false) => {
                 'Accept': 'application/json',
             },
         })
-        .then(res => {
+        .then(async res => {
             // Handle CSRF expiration
             if (res.status === 419 && !retryAttempt) {
-                return refreshCsrfToken().then(newToken => {
-                    if (newToken) {
-                        console.log('CSRF token refreshed, retrying complete...');
-                        setProcessingOrder(null);
-                        return completeOrder(orderId, true); // Retry with new token
-                    }
-                    return res.json();
-                });
+                const newToken = await refreshCsrfToken();
+                if (newToken) {
+                    console.log('CSRF token refreshed, retrying complete...');
+                    const retryRes = await fetch(`/cashier/orders/${orderId}/complete`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': getCsrfToken(),
+                            'Accept': 'application/json',
+                        },
+                    });
+                    return retryRes.json();
+                }
             }
             return res.json();
         })
@@ -1386,13 +1400,32 @@ const readyKitchenOrder = async (orderId, retryAttempt = false) => {
                 setPendingOrders(prev => prev.filter(order => order.id !== orderId));
                 setReadyOrderNotifications(prev => prev.filter(n => n.id !== orderId));
                 lastOrderUpdateRef.current = Date.now();
-                // Trigger receipt print if data is available
+
+                // Show the same success popup (clean UI), then show receipt after it closes.
                 if (data.receipt) {
-                    console.log('Receipt data received:', data.receipt);
-                    pendingReceiptRef.current = data.receipt;
-                    setPendingReceipt(data.receipt);
-                } else {
-                    console.warn('No receipt data in response:', data);
+                    const r = data.receipt;
+                    const subtotal = Number(r.subtotal ?? 0);
+                    const discount = Number(r.discount_amount ?? 0);
+                    const serviceCharge = Number(r.service_charge_amount ?? 0);
+                    const total = subtotal - discount + serviceCharge;
+
+                    const formattedOrderId = r.txn_number || r.order_number || `ORD-${String(orderId).padStart(5, '0')}`;
+                    const customerName = r.customer_name || 'Walk-in';
+                    const paymentMethod = r.payment_method || 'Cash';
+                    const isPersonal = typeof customerName === 'string' && customerName.includes('[PERSONAL]');
+
+                    showSuccessOrder({
+                        orderId: formattedOrderId,
+                        total,
+                        itemsCount: Array.isArray(r.items) ? r.items.length : 0,
+                        customerName,
+                        orderType: null,
+                        paymentMethod,
+                        hasEmployeeDiscount: false,
+                        hasServiceCharge: serviceCharge > 0,
+                        isPersonal,
+                        roomNumber: r.room_number || null,
+                    }, r);
                 }
             } else {
                 showNotification(data.error || 'Failed to complete order', 'error');
@@ -1456,81 +1489,102 @@ const readyKitchenOrder = async (orderId, retryAttempt = false) => {
     };
 
     // ============ MANUAL REFRESH ============
-    // ============ CASH DRAWER / SHIFT ============
-    // Auto-start shift with fixed float (no user input needed)
-    const autoStartShift = async () => {
+    // ============ CASHIER SHIFT (cashier role only) ============
+    const handleShiftCheckIn = async (startingBalance) => {
+        setShiftLoading(true);
+        setShiftError('');
         try {
-            const res = await fetch('/cashier/cash-session/open', {
+            const res = await fetch('/cashier/shifts/check-in', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': csrfToken || getCsrf(),
                     'Accept': 'application/json',
                 },
-                body: JSON.stringify({}), // Empty body - controller uses FIXED_FLOAT constant
+                body: JSON.stringify({ starting_balance: Number(startingBalance) }),
             });
             const data = await res.json();
             if (data.success) {
-                setCashSession(data.session);
-                console.log('✓ Shift started automatically');
+                setCashierShift(data.shift);
+                setShiftModal(null);
+                setShiftStartingBalance('');
+                showNotification('Shift started.', 'success');
             } else {
-                console.error('Failed to auto-start shift:', data.error);
+                const fallback = data?.errors ? Object.values(data.errors)[0]?.[0] : null;
+                setShiftError(data.error || data.message || fallback || 'Failed to check in.');
             }
-        } catch (err) {
-            console.error('Failed to auto-start shift:', err);
+        } catch {
+            setShiftError('Network error. Try again.');
+        } finally {
+            setShiftLoading(false);
         }
     };
 
-    const handleOpenShift = async (float) => {
-        setCashLoading(true);
+    const handleShiftCheckOut = async () => {
+        setShiftLoading(true);
+        setShiftError('');
         try {
-            const res = await fetch('/cashier/cash-session/open', {
+            const res = await fetch('/cashier/shifts/check-out', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': csrfToken || getCsrf(),
                     'Accept': 'application/json',
                 },
-                body: JSON.stringify({ opening_float: Number(float) }),
+                body: JSON.stringify({}),
             });
             const data = await res.json();
             if (data.success) {
-                setCashSession(data.session);
-                setCashDrawerMode(null);
+                setShiftReceipt(data.receipt);
+                setCashierShift(null);
+                setShiftModal(null);
+            } else {
+                setShiftError(data.error || 'Failed to check out.');
             }
-        } catch { /* fail silently */ }
-        finally { setCashLoading(false); }
+        } catch {
+            setShiftError('Network error. Try again.');
+        } finally {
+            setShiftLoading(false);
+        }
     };
 
-    const handleCloseShift = async (actual) => {
-        setCashLoading(true);
+    const handleRecordExpense = async ({ amount, description }) => {
+        setShiftLoading(true);
+        setShiftError('');
         try {
-            const res = await fetch('/cashier/cash-session/close', {
+            const res = await fetch('/cashier/transactions', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': csrfToken || getCsrf(),
                     'Accept': 'application/json',
                 },
-                body: JSON.stringify({ actual_cash: Number(actual) }),
+                body: JSON.stringify({
+                    type: 'expense',
+                    amount: Number(amount),
+                    description: description || null,
+                }),
             });
             const data = await res.json();
             if (data.success) {
-                setCashSession(data.session);
-                if (data.can_logout) {
-                    // session closed cleanly — logout will be triggered from modal
-                }
+                showNotification('Expense recorded.', 'success');
+                setShiftModal(null);
+            } else {
+                setShiftError(data.error || 'Failed to record expense.');
             }
-            return data; // return to modal for display
-        } catch { return { success: false, message: 'Network error.' }; }
-        finally { setCashLoading(false); }
+        } catch {
+            setShiftError('Network error. Try again.');
+        } finally {
+            setShiftLoading(false);
+        }
     };
 
-    // Intercept back/exit button — show close-shift modal instead of navigating
+    // Intercept back/exit button — cashier checks out to generate summary receipt
     const handleExitPOS = () => {
-        const role = auth?.user?.role;
-        if (['cashier', 'resto'].includes(role) && cashSession) {
-            setCashDrawerMode('close');
+        const role = (auth?.user?.role || '').toLowerCase();
+        if (role === 'cashier' && cashierShift) {
+            setShiftError('');
+            setShiftModal('checkout');
         } else {
             router.visit('/admin/dashboard');
         }
@@ -1962,6 +2016,22 @@ const getOrderButton = (order) => {
                                 <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
                                 <span className="text-sm">Refresh</span>
                             </button>
+
+                            {(auth?.user?.role || '').toLowerCase() === 'cashier' && cashierShift && (
+                                <button
+                                    onClick={() => {
+                                        setShiftError('');
+                                        setExpenseAmount('');
+                                        setExpenseDescription('');
+                                        setShiftModal('expense');
+                                    }}
+                                    className="px-3 py-2 bg-sky-100 text-sky-800 rounded-lg font-medium hover:bg-sky-200 flex items-center gap-2"
+                                    title="Record an expense for this shift"
+                                >
+                                    <Wallet className="w-4 h-4" />
+                                    <span className="text-sm">Expense</span>
+                                </button>
+                            )}
                             <button
                                 onClick={() => setShowPendingOrders(!showPendingOrders)}
                                 className="px-3 py-2 bg-amber-100 text-amber-700 rounded-lg font-medium hover:bg-amber-200 flex items-center gap-2">
@@ -2973,17 +3043,140 @@ const getOrderButton = (order) => {
                 />
             )}
 
-            {/* Cash Drawer Modal — open shift on load, close shift on exit */}
-            {cashDrawerMode && (
-                <CashDrawerModal
-                    mode={cashDrawerMode}
-                    session={cashSession}
-                    csrfToken={csrfToken || getCsrf()}
-                    onOpen={handleOpenShift}
-                    onClose={handleCloseShift}
-                    onCancel={() => setCashDrawerMode(null)}
-                    loading={cashLoading}
+            {/* Shift Receipt Print (summary-only, one per completed shift) */}
+            {shiftReceipt && (
+                <ShiftReceiptPrint
+                    receipt={shiftReceipt}
+                    onClose={() => {
+                        setShiftReceipt(null);
+                    }}
                 />
+            )}
+
+            {/* Cashier shift modals */}
+            {shiftModal === 'checkin' && (
+                <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70">
+                    <div className="bg-white rounded-2xl shadow-2xl w-96 overflow-hidden">
+                        <div className="bg-yellow-500 px-6 py-5">
+                            <div>
+                                <h2 className="text-white font-bold text-lg">Shift Check-in</h2>
+                                <p className="text-yellow-100 text-sm">Enter starting balance to begin your shift</p>
+                            </div>
+                        </div>
+                        <div className="p-6 space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Starting Balance (P)</label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    value={shiftStartingBalance}
+                                    onChange={(e) => setShiftStartingBalance(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && handleShiftCheckIn(shiftStartingBalance || '0')}
+                                    placeholder="0.00"
+                                    autoFocus
+                                    className="w-full border border-gray-300 rounded-xl px-4 py-3 text-lg font-mono focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                                />
+                                <p className="text-xs text-gray-400 mt-1">Enter 0 if the register starts empty.</p>
+                            </div>
+
+                            {shiftError && <p className="text-sm text-red-600 font-medium">{shiftError}</p>}
+
+                            <button
+                                onClick={() => handleShiftCheckIn(shiftStartingBalance || '0')}
+                                disabled={shiftLoading}
+                                className="w-full py-3 bg-yellow-500 hover:bg-yellow-600 disabled:opacity-50 text-white font-bold rounded-xl transition-colors"
+                            >
+                                {shiftLoading ? 'Checking in…' : 'Start Shift'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {shiftModal === 'checkout' && (
+                <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl w-[420px] overflow-hidden">
+                        <div className="bg-gray-900 px-6 py-5 flex items-center justify-between">
+                            <div>
+                                <h2 className="text-white font-bold text-lg">Shift Check-out</h2>
+                                <p className="text-gray-300 text-sm">Generate one summary receipt for this shift</p>
+                            </div>
+                            <button onClick={() => setShiftModal(null)} className="text-gray-400 hover:text-white text-xl font-bold">✕</button>
+                        </div>
+                        <div className="p-6 space-y-4">
+                            <div className="bg-gray-50 rounded-xl p-4 text-sm space-y-1">
+                                <div className="flex justify-between">
+                                    <span className="text-gray-500">Cashier</span>
+                                    <span className="font-mono font-medium">{auth?.user?.name || '—'}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-gray-500">Shift Started</span>
+                                    <span className="font-mono font-medium">{formatPHDateTime(cashierShift?.check_in_time)}</span>
+                                </div>
+                            </div>
+
+                            {shiftError && <p className="text-sm text-red-600 font-medium">{shiftError}</p>}
+
+                            <button
+                                onClick={handleShiftCheckOut}
+                                disabled={shiftLoading}
+                                className="w-full py-3 bg-gray-900 hover:bg-black disabled:opacity-50 text-white font-bold rounded-xl transition-colors"
+                            >
+                                {shiftLoading ? 'Checking out…' : 'Check Out & Print Receipt'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {shiftModal === 'expense' && (
+                <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl w-[420px] overflow-hidden">
+                        <div className="bg-blue-700 px-6 py-5 flex items-center justify-between">
+                            <div>
+                                <h2 className="text-white font-bold text-lg">Record Expense</h2>
+                                <p className="text-blue-100 text-sm">Logs an expense transaction to your open shift</p>
+                            </div>
+                            <button onClick={() => setShiftModal(null)} className="text-blue-100 hover:text-white text-xl font-bold">✕</button>
+                        </div>
+                        <div className="p-6 space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Amount (P)</label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    value={expenseAmount}
+                                    onChange={(e) => setExpenseAmount(e.target.value)}
+                                    placeholder="0.00"
+                                    autoFocus
+                                    className="w-full border border-gray-300 rounded-xl px-4 py-3 text-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-300"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Description (optional)</label>
+                                <input
+                                    type="text"
+                                    value={expenseDescription}
+                                    onChange={(e) => setExpenseDescription(e.target.value)}
+                                    placeholder="e.g., delivery fee"
+                                    className="w-full border border-gray-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"
+                                />
+                            </div>
+
+                            {shiftError && <p className="text-sm text-red-600 font-medium">{shiftError}</p>}
+
+                            <button
+                                onClick={() => handleRecordExpense({ amount: expenseAmount || '0', description: expenseDescription })}
+                                disabled={shiftLoading || expenseAmount === ''}
+                                className="w-full py-3 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold rounded-xl transition-colors"
+                            >
+                                {shiftLoading ? 'Saving…' : 'Save Expense'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
         </>
     );

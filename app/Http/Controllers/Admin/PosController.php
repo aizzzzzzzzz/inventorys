@@ -8,6 +8,8 @@ use App\Events\KitchenOrderCreated;
 use App\Events\RestoOrderCreated;
 use App\Http\Controllers\Controller;
 use App\Models\CashSession;
+use App\Models\CashierShift;
+use App\Models\CashierShiftTransaction;
 use App\Models\Category;
 use App\Models\IngredientStock;
 use App\Models\InventoryPool;
@@ -947,6 +949,23 @@ class PosController extends Controller
     {
         try {
             $isPersonal = (bool) $request->input('is_personal', false);
+            $cashierShift = null;
+
+            // Cashier users must be checked in to an open shift before creating sales.
+            $user = Auth::user();
+            if ($user && $user->role === 'cashier') {
+                $cashierShift = CashierShift::where('user_id', $user->id)
+                    ->where('status', 'open')
+                    ->latest('check_in_time')
+                    ->first();
+
+                if (! $cashierShift) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'No open shift found. Please check in first.',
+                    ], 409);
+                }
+            }
 
             // Get available payment method IDs from database for validation
             $availablePaymentMethodIds = PaymentMethod::where('is_active', true)->pluck('id')->toArray();
@@ -1108,6 +1127,7 @@ class PosController extends Controller
 
             $sale = $this->createSaleWithDailyTxn([
                 'user_id' => Auth::id(),
+                'cashier_shift_id' => $cashierShift?->id,
                 'subtotal' => $subtotal,
                 'discount_amount' => $totalDiscount,
                 'service_charge_amount' => $serviceCharge,
@@ -1604,6 +1624,29 @@ class PosController extends Controller
                 ], 422);
             }
 
+            $cashierShift = null;
+            $user = Auth::user();
+            if ($user && $user->role === 'cashier') {
+                $cashierShift = CashierShift::where('user_id', $user->id)
+                    ->where('status', 'open')
+                    ->latest('check_in_time')
+                    ->first();
+
+                if (! $cashierShift) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'No open shift found. Please check in first.',
+                    ], 409);
+                }
+
+                if ((int) $order->cashier_shift_id !== (int) $cashierShift->id) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'Order is not part of your current shift.',
+                    ], 409);
+                }
+            }
+
             DB::beginTransaction();
 
             // Check if order has kitchen items by looking at the items directly
@@ -1666,6 +1709,20 @@ class PosController extends Controller
             }
 
             $order->update($updateData);
+
+            // Record this completed sale as a shift transaction (idempotent via unique sale_id).
+            if ($cashierShift) {
+                CashierShiftTransaction::firstOrCreate(
+                    ['sale_id' => $order->id],
+                    [
+                        'shift_id' => $cashierShift->id,
+                        'type' => 'sale',
+                        'amount' => (float) $order->total_amount,
+                        'description' => null,
+                        'source' => 'pos',
+                    ]
+                );
+            }
 
             // Update all kitchen items to completed
             $this->kitchenSaleItemsQuery((int) $order->id)

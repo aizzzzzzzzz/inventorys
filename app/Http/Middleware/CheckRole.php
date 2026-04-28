@@ -14,13 +14,28 @@ class CheckRole
         $user = Auth::user();
         
         if (!$user) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Unauthenticated.',
+                ], 401);
+            }
+
             return redirect()->route('login');
         }
 
-        if (! $user->is_active) {
+        // Treat null as active (DB defaults aren't always present on in-memory models, e.g. tests).
+        if ($user->is_active === false) {
             Auth::guard('web')->logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Your account is deactivated. Contact an administrator to reactivate it.',
+                ], 403);
+            }
 
             return redirect()->route('login')
                 ->withErrors([
@@ -34,6 +49,13 @@ class CheckRole
             if ($user->hasRole($role)) {
                 return $next($request);
             }
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Forbidden.',
+            ], 403);
         }
         
         // If no role matches, redirect based on user role

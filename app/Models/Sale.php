@@ -12,6 +12,7 @@ class Sale extends Model
     protected $fillable = [
         'customer_id',
         'user_id',
+        'cashier_shift_id',
         'subtotal',
         'tax_amount',
         'discount_amount',
@@ -85,6 +86,11 @@ class Sale extends Model
     public function paymentMethod()
     {
         return $this->belongsTo(PaymentMethod::class);
+    }
+
+    public function cashierShift()
+    {
+        return $this->belongsTo(CashierShift::class, 'cashier_shift_id');
     }
 
     public function saleItems()

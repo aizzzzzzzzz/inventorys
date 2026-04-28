@@ -15,6 +15,8 @@ use App\Http\Controllers\Admin\RestoOrderController;
 use App\Http\Controllers\Admin\CashSessionController;
 use App\Http\Controllers\Admin\ReportsController;
 use App\Http\Controllers\Cashier\DashboardController as CashierDashboardController;
+use App\Http\Controllers\Cashier\ShiftController;
+use App\Http\Controllers\Cashier\ShiftTransactionController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -220,11 +222,11 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'exte
         return redirect('/cashier/pos');
     })->name('cashier.dashboard');
 
-    // Cash Session Management Routes
-    Route::get('/cash-session/current', [CashSessionController::class, 'current'])->name('cashier.cash-session.current');
-    Route::post('/cash-session/open', [CashSessionController::class, 'open'])->name('cashier.cash-session.open');
-    Route::post('/cash-session/close', [CashSessionController::class, 'close'])->name('cashier.cash-session.close');
-    Route::post('/cash-session/override', [CashSessionController::class, 'override'])->name('cashier.cash-session.override');
+    // Deprecated Cash Session routes (replaced by /cashier/shifts/*)
+    Route::get('/cash-session/current', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.current');
+    Route::post('/cash-session/open', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.open');
+    Route::post('/cash-session/close', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.close');
+    Route::post('/cash-session/override', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.override');
 
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');
@@ -238,6 +240,18 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'exte
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('cashier.pos.order-updates');
     Route::get('/pos/menu-data', [PosController::class, 'getMenuData'])->name('cashier.pos.menu-data');
     Route::get('/pos/order-data', [PosController::class, 'getOrderData'])->name('cashier.pos.order-data');
+});
+
+// Cashier Shift + Transaction routes (cashier role only)
+Route::middleware(['auth', 'verified', 'role:cashier', 'extend.session'])->prefix('cashier')->group(function () {
+    Route::get('/shifts/current', [ShiftController::class, 'current'])->name('cashier.shifts.current');
+    Route::post('/shifts/check-in', [ShiftController::class, 'checkIn'])->name('cashier.shifts.check-in');
+    Route::post('/shifts/check-out', [ShiftController::class, 'checkOut'])->name('cashier.shifts.check-out');
+    Route::get('/shifts/{shift}/receipt', [ShiftController::class, 'receipt'])->name('cashier.shifts.receipt');
+
+    Route::post('/transactions', [ShiftTransactionController::class, 'store'])
+        ->middleware(['cashier.shift.open'])
+        ->name('cashier.transactions.store');
 });
 
 // ==================== KITCHEN ROUTES ====================
