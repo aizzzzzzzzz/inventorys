@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
     Save, X, Upload, Image as ImageIcon, Package, Plus, Trash2,
     Search, ChefHat, Loader2, ArrowRight, AlertTriangle, Info,
-    TrendingUp, TrendingDown
+    TrendingUp, TrendingDown, ChevronDown
 } from 'lucide-react';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -100,10 +100,6 @@ function calcConversion(qty, recipeUnit, stockUnit, piecesPerBox) {
 
 // ─── Size / Temperature constants ────────────────────────────────────────────
 
-// The valid size+temperature matrix for drinks:
-//   Tall   → Hot only
-//   Grande → Hot + Iced
-//   Venti  → Iced only
 const DRINK_SIZES = [
     { id: 1, name: 'Tall',   display: 'Tall (12oz)',  temps: ['hot'] },
     { id: 2, name: 'Grande', display: 'Grande (16oz)', temps: ['hot', 'iced'] },
@@ -112,7 +108,6 @@ const DRINK_SIZES = [
 
 const TEMP_LABELS = { hot: '🔥 Hot', iced: '🧊 Iced' };
 
-// Flat list of all valid combos
 const ALL_VARIANTS = DRINK_SIZES.flatMap(s =>
     s.temps.map(t => ({ size_id: s.id, size_name: s.name, display: s.display, temperature: t, label: `${s.name} ${t === 'hot' ? 'Hot' : 'Iced'}` }))
 );
@@ -130,17 +125,18 @@ export default function FoodItemForm({
     item = null,
     categories = [],
     ingredients: availableIngredients = [],
-    sizes = [],          // optional: passed from Foods.jsx if available
+    sizes = [],
     onSave,
     onClose,
+    userRole = 'admin', // NEW: Accept user role
 }) {
+    const isAdminRole = userRole === 'admin';
+    
     const [formData, setFormData] = useState({
         name:                item?.name || '',
         description:         item?.description || '',
         pricing_type:        item?.pricing_type || 'single',
         has_sizes:           item?.has_sizes ?? false,
-        // Flat map of "SizeName:temperature" → price string
-        // e.g. { 'Tall:hot': '120', 'Grande:hot': '135', 'Grande:iced': '140', 'Venti:iced': '155' }
         variant_prices: (() => {
             const base = emptyVariantPrices();
             if (item?.size_variants) {
@@ -157,6 +153,7 @@ export default function FoodItemForm({
         price_solo:          item?.price_solo || '',
         price_whole:         item?.price_whole || '',
         category_id:         item?.category_id || '',
+        menu_visibility:     item?.menu_visibility || 'both', // NEW
         is_available:        item?.is_available ?? true,
         is_featured:         item?.is_featured || false,
         image:               null,
@@ -187,7 +184,6 @@ export default function FoodItemForm({
                     rows.push({ ...base, quantity_required: wholeQty, notes: cleanNotes, portion: 'whole' });
                     continue;
                 }
-                // Check for size encoding [sizes:T:G:V]
                 const sizesMatch = rawNotes.match(/^\[sizes:([\d.]+):([\d.]+):([\d.]+)\]\s*/);
                 if (sizesMatch) {
                     const cleanNotes = rawNotes.replace(/^\[sizes:[\d.]+:[\d.]+:[\d.]+\]\s*/i, '');
@@ -204,7 +200,6 @@ export default function FoodItemForm({
                     notes:             parsed.notes,
                     portion:           parsed.portion,
                 };
-                // Auto-expand legacy single entries when editing a dual-price item
                 if (isDual && !['solo','whole'].includes(baseWithQty.portion)) {
                     rows.push({ ...baseWithQty, portion: 'solo'  });
                     rows.push({ ...baseWithQty, portion: 'whole' });
@@ -232,8 +227,12 @@ export default function FoodItemForm({
     const [isLoading,   setIsLoading]   = useState(false);
 
     const dropRef = useRef(null);
+    const ingredientListRef = useRef(null);
+    
     useEffect(() => {
-        const close = e => { if (dropRef.current && !dropRef.current.contains(e.target)) setShowDrop(false); };
+        const close = e => { 
+            if (dropRef.current && !dropRef.current.contains(e.target)) setShowDrop(false); 
+        };
         document.addEventListener('mousedown', close);
         return () => document.removeEventListener('mousedown', close);
     }, []);
@@ -241,9 +240,15 @@ export default function FoodItemForm({
     const isDualPricing  = formData.pricing_type === 'dual';
     const isSizePricing  = formData.has_sizes === true;
 
+    // Filtered: exclude already added ingredients
     const filteredIngredients = availableIngredients.filter(ing =>
         !formData.ingredients.some(i => i.id === ing.id) &&
         ing.name.toLowerCase().includes(search.toLowerCase())
+    );
+
+    // Available (not yet added) ingredients for the scrollable dropdown
+    const availableIngredientsNotAdded = availableIngredients.filter(ing =>
+        !formData.ingredients.some(i => i.id === ing.id)
     );
 
     const totalRecipeCost = formData.ingredients.reduce(
@@ -353,7 +358,6 @@ export default function FoodItemForm({
         e.preventDefault();
         if (!formData.name.trim())                                              { setErrors({ name: 'Item name is required' }); return; }
         if (isSizePricing) {
-            // At least one variant must have a price
             const hasAnyPrice = ALL_VARIANTS.some(v => Number(formData.variant_prices[`${v.size_name}:${v.temperature}`]) > 0);
             if (!hasAnyPrice) { setErrors({ price: 'Enter at least one size price' }); return; }
         } else if (formData.pricing_type === 'dual') {
@@ -376,11 +380,11 @@ export default function FoodItemForm({
             data.append('price', formData.price);
         }
         data.append('category_id', formData.category_id);
+        data.append('menu_visibility', formData.menu_visibility); // NEW
         data.append('is_available', formData.is_available ? '1' : '0');
         data.append('is_featured',  formData.is_featured  ? '1' : '0');
         data.append('has_sizes', isSizePricing ? '1' : '0');
         if (isSizePricing) {
-            // Send variant prices as JSON: [{ size_name, temperature, price }, ...]
             const variantPayload = ALL_VARIANTS
                 .filter(v => Number(formData.variant_prices[`${v.size_name}:${v.temperature}`]) > 0)
                 .map(v => ({
@@ -391,16 +395,14 @@ export default function FoodItemForm({
                 }));
             data.append('size_variants', JSON.stringify(variantPayload));
         }
-        if (formData.image) data.append('image', formData.image);
-        // For dual-price items, solo+whole share the same ingredient_id.
-        // Laravel sync() only keeps one pivot row per id, so we merge them
-        // into a single row encoding both qtys: notes = '[dual:SOLO:WHOLE] ...'
+        if (formData.image instanceof File) {
+            data.append('image', formData.image, formData.image.name);
+        }
         const ingredientsPayload = (() => {
             const hasSizes = formData.ingredients.some(i => ['tall','grande','venti'].includes(i.portion));
             const hasDual  = !hasSizes && formData.ingredients.some(i => i.portion === 'solo' || i.portion === 'whole');
 
             if (hasSizes) {
-                // Encode as [sizes:TALL:GRANDE:VENTI] in notes; use Tall qty as quantity_required
                 const merged = {};
                 for (const ing of formData.ingredients) {
                     if (!merged[ing.id]) merged[ing.id] = { id: ing.id, unit: ing.unit, notes: ing.notes || '', tall: 0, grande: 0, venti: 0, is_main: false };
@@ -496,6 +498,23 @@ export default function FoodItemForm({
                             </div>
                         </div>
 
+                        {/* NEW: Menu Visibility - Only for admin */}
+                        {isAdminRole && (
+                            <div>
+                                <label className="block text-xs font-medium text-gray-500 mb-1 uppercase tracking-wide">Visible In</label>
+                                <select 
+                                    value={formData.menu_visibility}
+                                    onChange={e => setFormData({ ...formData, menu_visibility: e.target.value })}
+                                    className="w-full px-2.5 py-1.5 text-sm border border-gray-200 rounded-lg bg-white focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
+                                >
+                                    <option value="both">Both (Resto & Kitchen)</option>
+                                    <option value="resto">Resto POS Only</option>
+                                    <option value="kitchen">Kitchen POS Only</option>
+                                </select>
+                                <p className="text-[10px] text-gray-400 mt-0.5">Controls which POS menu this item appears in</p>
+                            </div>
+                        )}
+
                         {/* Price + toggles row */}
                         <div className="flex items-start gap-3">
                             {/* Price block */}
@@ -539,14 +558,12 @@ export default function FoodItemForm({
                                 </div>
                                 {isSizePricing ? (
                                     <div className="rounded-lg border border-gray-200 overflow-hidden">
-                                        {/* Column headers */}
                                         <div className="grid grid-cols-4 bg-gray-50 border-b border-gray-200 px-2 py-1">
                                             <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wide">Size</div>
                                             <div className="text-[10px] font-semibold text-red-400 text-center">🔥 Hot</div>
                                             <div className="text-[10px] font-semibold text-blue-400 text-center">🧊 Iced</div>
                                             <div />
                                         </div>
-                                        {/* One row per size */}
                                         {DRINK_SIZES.map((size, si) => (
                                             <div key={size.id} className={`grid grid-cols-4 items-center gap-2 px-2 py-1.5 ${si < DRINK_SIZES.length - 1 ? 'border-b border-gray-100' : ''}`}>
                                                 <span className="text-[11px] font-medium text-gray-600">{size.display}</span>
@@ -725,175 +742,168 @@ export default function FoodItemForm({
                                     </span>
                                 </div>
 
-                                {/* Search + fields */}
-                                <div className="flex gap-2 items-start">
-
-                                    {/* Ingredient search */}
-                                    <div className="flex-1 relative" ref={dropRef}>
-                                        <div className="relative">
-                                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-                                            <input type="text" value={search}
-                                                onChange={e => { setSearch(e.target.value); setShowDrop(true); }}
-                                                onFocus={() => setShowDrop(true)}
-                                                placeholder={selected ? `✓ ${selected.name}` : 'Search ingredients…'}
-                                                className={`w-full pl-9 pr-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition ${errors.ingredient ? 'border-red-400' : selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-white'}`} />
-                                        </div>
-                                        {selected && !search && (
-                                            <p className="text-[11px] text-gray-400 mt-1 pl-1">
-                                                Stored as <strong className="text-gray-600">{selected.unit}</strong>
-                                                {selected.pieces_per_box ? ` · ${selected.pieces_per_box} pcs/box` : ''}
-                                                {' '}· Stock: <strong className="text-gray-600">{selected.quantity ?? '—'}</strong>
-                                            </p>
-                                        )}
-                                        {errors.ingredient && <p className="text-xs text-red-500 mt-1">{errors.ingredient}</p>}
-                                        {showDrop && search && filteredIngredients.length > 0 && (
-                                            <div className="absolute z-20 top-full mt-1 w-full max-h-44 overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-lg">
-                                                {filteredIngredients.map(ing => (
-                                                    <button key={ing.id} type="button" onClick={() => pickIngredient(ing)}
-                                                        className="w-full px-3 py-2 text-left hover:bg-emerald-50 flex justify-between items-center gap-2 text-xs border-b border-gray-100 last:border-0 transition-colors">
-                                                        <div>
-                                                            <span className="font-medium text-gray-800 block">{ing.name}</span>
-                                                            <span className="text-gray-400 text-[10px]">
-                                                                {ing.unit}{ing.pieces_per_box ? ` · ${ing.pieces_per_box} pcs/box` : ''}
-                                                            </span>
-                                                        </div>
-                                                        <span className="text-gray-400 whitespace-nowrap text-[11px]">₱{ing.cost_per_unit}/{ing.unit}</span>
-                                                    </button>
-                                                ))}
+                                {/* NEW: Always-visible scrollable ingredient dropdown + search */}
+                                <div className="mb-2" ref={ingredientListRef}>
+                                    {/* Search bar */}
+                                    <div className="relative mb-2">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+                                        <input 
+                                            type="text" 
+                                            value={search}
+                                            onChange={e => setSearch(e.target.value)}
+                                            placeholder="Search available ingredients..."
+                                            className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition bg-white"
+                                        />
+                                    </div>
+                                    
+                                    {/* Scrollable ingredient list */}
+                                    <div className="max-h-32 overflow-y-auto border border-gray-200 rounded-lg divide-y divide-gray-100">
+                                        {(search ? filteredIngredients : availableIngredientsNotAdded).length === 0 ? (
+                                            <div className="px-3 py-3 text-xs text-gray-400 text-center">
+                                                {search ? 'No matching ingredients' : 'All available ingredients added'}
                                             </div>
-                                        )}
-                                        {showDrop && search && filteredIngredients.length === 0 && (
-                                            <div className="absolute z-20 top-full mt-1 w-full bg-white border border-gray-200 rounded-xl shadow-lg px-3 py-2 text-xs text-gray-500">
-                                                No ingredients found
-                                            </div>
+                                        ) : (
+                                            (search ? filteredIngredients : availableIngredientsNotAdded).map(ing => (
+                                                <button
+                                                    key={ing.id}
+                                                    type="button"
+                                                    onClick={() => pickIngredient(ing)}
+                                                    className={`w-full px-3 py-2 text-left hover:bg-emerald-50 flex justify-between items-center gap-2 text-xs transition-colors ${
+                                                        selected?.id === ing.id ? 'bg-emerald-50 border-l-2 border-emerald-500' : ''
+                                                    }`}
+                                                >
+                                                    <div>
+                                                        <span className="font-medium text-gray-800 block">{ing.name}</span>
+                                                        <span className="text-gray-400 text-[10px]">
+                                                            {ing.unit}{ing.pieces_per_box ? ` · ${ing.pieces_per_box} pcs/box` : ''}
+                                                            {' · '}Stock: {ing.quantity ?? ing.current_stock ?? '—'}
+                                                        </span>
+                                                    </div>
+                                                    <span className="text-gray-400 whitespace-nowrap text-[11px]">₱{ing.cost_per_unit}/{ing.unit}</span>
+                                                </button>
+                                            ))
                                         )}
                                     </div>
+                                    {selected && (
+                                        <p className="text-[11px] text-gray-400 mt-1 pl-1">
+                                            ✓ Selected: <strong className="text-gray-600">{selected.name}</strong>
+                                            {' · '}Stored as <strong className="text-gray-600">{selected.unit}</strong>
+                                            {selected.pieces_per_box ? ` · ${selected.pieces_per_box} pcs/box` : ''}
+                                            {' · '}Stock: <strong className="text-gray-600">{selected.quantity ?? '—'}</strong>
+                                        </p>
+                                    )}
+                                </div>
 
-                                    {/* Qty + unit + notes + add — only when selected, non-size mode */}
-                                    {selected && !isSizePricing && (
-                                        <>
-                                            {isDualPricing ? (
-                                                <div className="space-y-2">
-                                                    {/* Solo & Whole Inputs Row */}
-                                                    <div className="flex items-end gap-2 bg-gradient-to-br from-blue-50 to-emerald-50 border-2 border-blue-200 rounded-xl p-3">
-                                                        <div className="flex flex-col gap-1 flex-1">
-                                                            <label className="text-[10px] font-bold text-blue-700 uppercase tracking-wide">Solo</label>
-                                                            <input type="number" step="0.001" min="0.001" value={addQtySolo}
-                                                                onChange={e => { setAddQtySolo(e.target.value); setErrors({}); }}
-                                                                className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition text-center font-semibold ${errors.qty_solo ? 'border-red-400 bg-red-50' : 'border-blue-300 bg-white'}`}
-                                                                placeholder="0.25" />
-                                                            {errors.qty_solo && <span className="text-[10px] text-red-600">{errors.qty_solo}</span>}
-                                                        </div>
-                                                        <div className="flex flex-col gap-1 flex-1">
-                                                            <label className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">Whole</label>
-                                                            <input type="number" step="0.001" min="0.001" value={addQtyWhole}
-                                                                onChange={e => { setAddQtyWhole(e.target.value); setErrors({}); }}
-                                                                className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center font-semibold ${errors.qty_whole ? 'border-red-400 bg-red-50' : 'border-emerald-300 bg-white'}`}
-                                                                placeholder="0.50" />
-                                                            {errors.qty_whole && <span className="text-[10px] text-red-600">{errors.qty_whole}</span>}
-                                                        </div>
-                                                        <select value={addUnit}
-                                                            onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                            className={`px-3 py-2 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-blue-300'}`}>
-                                                            {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
-                                                                <option key={o.v} value={o.v}>{o.label}</option>
-                                                            ))}
-                                                        </select>
-                                                    </div>
-                                                    
-                                                    {/* Notes & Add Button Row */}
-                                                    <div className="flex items-center gap-2">
-                                                        <input type="text" value={addNotes}
-                                                            onChange={e => setAddNotes(e.target.value)}
-                                                            className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
-                                                            placeholder="Notes (optional)" />
-
-                                                        <button type="button" onClick={handleAdd}
-                                                            className="px-5 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shadow-md">
-                                                            ✓ Add
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            ) : (
-                                                <>
-                                                    <input type="number" step="0.001" min="0.001" value={addQty}
-                                                        onChange={e => { setAddQty(e.target.value); setErrors({}); }}
-                                                        className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition text-center ${errors.qty ? 'border-red-400' : 'border-gray-200'}`}
-                                                        placeholder="Qty" />
-
+                                {/* Qty + unit + notes + add — only when selected */}
+                                {selected && (
+                                    <div className="flex gap-2 items-start">
+                                        {isSizePricing ? (
+                                            <div className="flex-1 rounded-xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 to-purple-50 p-3 space-y-2">
+                                                <div className="flex items-center justify-between">
+                                                    <p className="text-xs font-bold text-indigo-700">
+                                                        Sizes for <span className="text-indigo-900">{selected.name}</span>
+                                                    </p>
                                                     <select value={addUnit}
                                                         onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                        className={`px-3 py-2 text-sm border rounded-xl bg-white focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition ${errors.unit ? 'border-red-400' : 'border-gray-200'}`}>
+                                                        className={`px-2 py-1 text-xs border-2 rounded-lg bg-white focus:ring-2 focus:ring-indigo-400 outline-none ${errors.unit ? 'border-red-400' : 'border-indigo-300'}`}>
+                                                        {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
+                                                            <option key={o.v} value={o.v}>{o.v}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div className="grid grid-cols-3 gap-2">
+                                                    {[
+                                                        { label: 'Tall', sub: '12oz', val: addQtyTall, set: setAddQtyTall, err: errors.qty_tall },
+                                                        { label: 'Grande', sub: '16oz', val: addQtyGrande, set: setAddQtyGrande, err: errors.qty_grande },
+                                                        { label: 'Venti', sub: '20oz', val: addQtyVenti, set: setAddQtyVenti, err: errors.qty_venti },
+                                                    ].map(({ label, sub, val, set, err }) => (
+                                                        <div key={label}>
+                                                            <label className="block text-[10px] font-bold mb-1 text-gray-600 uppercase">{label} <span className="text-gray-400 font-normal">{sub}</span></label>
+                                                            <input type="number" step="0.001" min="0.001" value={val}
+                                                                onChange={e => { set(e.target.value); setErrors({}); }}
+                                                                className={`w-full px-2 py-1.5 text-xs border-2 rounded-lg focus:ring-2 focus:ring-indigo-400 outline-none text-center font-semibold ${err ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'}`}
+                                                                placeholder="0.0" />
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    <input type="text" value={addNotes}
+                                                        onChange={e => setAddNotes(e.target.value)}
+                                                        className="flex-1 px-2 py-1.5 text-xs border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-400 outline-none"
+                                                        placeholder="Notes (optional)" />
+                                                    <button type="button" onClick={handleAdd}
+                                                        className="px-4 py-1.5 bg-indigo-600 text-white text-xs font-bold rounded-lg hover:bg-indigo-700 transition-colors shadow-md whitespace-nowrap">
+                                                        ✓ Add
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ) : isDualPricing ? (
+                                            <div className="flex-1 space-y-2">
+                                                <div className="flex items-end gap-2 bg-gradient-to-br from-blue-50 to-emerald-50 border-2 border-blue-200 rounded-xl p-3">
+                                                    <div className="flex flex-col gap-1 flex-1">
+                                                        <label className="text-[10px] font-bold text-blue-700 uppercase tracking-wide">Solo</label>
+                                                        <input type="number" step="0.001" min="0.001" value={addQtySolo}
+                                                            onChange={e => { setAddQtySolo(e.target.value); setErrors({}); }}
+                                                            className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition text-center font-semibold ${errors.qty_solo ? 'border-red-400 bg-red-50' : 'border-blue-300 bg-white'}`}
+                                                            placeholder="0.25" />
+                                                        {errors.qty_solo && <span className="text-[10px] text-red-600">{errors.qty_solo}</span>}
+                                                    </div>
+                                                    <div className="flex flex-col gap-1 flex-1">
+                                                        <label className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">Whole</label>
+                                                        <input type="number" step="0.001" min="0.001" value={addQtyWhole}
+                                                            onChange={e => { setAddQtyWhole(e.target.value); setErrors({}); }}
+                                                            className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none transition text-center font-semibold ${errors.qty_whole ? 'border-red-400 bg-red-50' : 'border-emerald-300 bg-white'}`}
+                                                            placeholder="0.50" />
+                                                        {errors.qty_whole && <span className="text-[10px] text-red-600">{errors.qty_whole}</span>}
+                                                    </div>
+                                                    <select value={addUnit}
+                                                        onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
+                                                        className={`px-3 py-2 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 outline-none transition ${errors.unit ? 'border-red-400' : 'border-blue-300'}`}>
                                                         {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
                                                             <option key={o.v} value={o.v}>{o.label}</option>
                                                         ))}
                                                     </select>
-
+                                                </div>
+                                                <div className="flex items-center gap-2">
                                                     <input type="text" value={addNotes}
                                                         onChange={e => setAddNotes(e.target.value)}
-                                                        className="w-24 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none transition"
-                                                        placeholder="Notes" />
-
+                                                        className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none transition"
+                                                        placeholder="Notes (optional)" />
                                                     <button type="button" onClick={handleAdd}
-                                                        className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
-                                                        Add
+                                                        className="px-5 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shadow-md">
+                                                        ✓ Add
                                                     </button>
-                                                </>
-                                            )}
-                                        </>
-                                    )}
-                                </div>
-
-                                {/* Size mode: stacked qty sub-form */}
-                                {selected && isSizePricing && (
-                                    <div className="mt-2 rounded-xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 to-purple-50 p-4 space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <p className="text-sm font-bold text-indigo-700">
-                                                Sizes for <span className="text-indigo-900">{selected.name}</span>
-                                            </p>
-                                            <div className="flex items-center gap-2">
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <input type="number" step="0.001" min="0.001" value={addQty}
+                                                    onChange={e => { setAddQty(e.target.value); setErrors({}); }}
+                                                    className={`w-20 px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition text-center ${errors.qty ? 'border-red-400' : 'border-gray-200'}`}
+                                                    placeholder="Qty" />
                                                 <select value={addUnit}
                                                     onChange={e => { setAddUnit(e.target.value); setErrors({}); }}
-                                                    className={`px-3 py-1.5 text-sm border-2 rounded-lg bg-white focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none ${errors.unit ? 'border-red-400' : 'border-indigo-300'}`}>
+                                                    className={`px-3 py-2 text-sm border rounded-xl bg-white focus:ring-2 focus:ring-emerald-500 outline-none transition ${errors.unit ? 'border-red-400' : 'border-gray-200'}`}>
                                                     {getCompatibleUnits(selected.unit, selected.pieces_per_box).map(o => (
                                                         <option key={o.v} value={o.v}>{o.label}</option>
                                                     ))}
                                                 </select>
-                                            </div>
-                                        </div>
-                                        <div className="grid grid-cols-3 gap-3">
-                                            {[
-                                                { label: 'Tall',   sub: '12oz', val: addQtyTall,   set: setAddQtyTall,   err: errors.qty_tall,   color: 'blue' },
-                                                { label: 'Grande', sub: '16oz', val: addQtyGrande, set: setAddQtyGrande, err: errors.qty_grande, color: 'violet' },
-                                                { label: 'Venti',  sub: '20oz', val: addQtyVenti,  set: setAddQtyVenti,  err: errors.qty_venti,  color: 'purple' },
-                                            ].map(({ label, sub, val, set, err, color }) => (
-                                                <div key={label}>
-                                                    <label className={`block text-[10px] font-bold mb-1.5 text-${color}-700 uppercase tracking-wider`}>
-                                                        {label} <span className="text-gray-400 font-normal">{sub}</span>
-                                                    </label>
-                                                    <input type="number" step="0.001" min="0.001" value={val}
-                                                        onChange={e => { set(e.target.value); setErrors({}); }}
-                                                        className={`w-full px-3 py-2 text-sm border-2 rounded-lg focus:ring-2 focus:ring-${color}-400 focus:border-transparent outline-none text-center font-semibold ${err ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'}`}
-                                                        placeholder="0.0" />
-                                                </div>
-                                            ))}
-                                        </div>
-                                        <div className="flex items-center gap-2 pt-1">
-                                            <input type="text" value={addNotes}
-                                                onChange={e => setAddNotes(e.target.value)}
-                                                className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-400 focus:border-transparent outline-none"
-                                                placeholder="Notes (optional)" />
-                                            <button type="button" onClick={handleAdd}
-                                                className="px-5 py-2 bg-indigo-600 text-white text-sm font-bold rounded-lg hover:bg-indigo-700 transition-colors shadow-md whitespace-nowrap">
-                                                ✓ Add
-                                            </button>
-                                        </div>
+                                                <input type="text" value={addNotes}
+                                                    onChange={e => setAddNotes(e.target.value)}
+                                                    className="w-24 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition"
+                                                    placeholder="Notes" />
+                                                <button type="button" onClick={handleAdd}
+                                                    className="px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap">
+                                                    Add
+                                                </button>
+                                            </>
+                                        )}
                                     </div>
                                 )}
 
                                 {/* Error messages */}
-                                {(errors.qty || errors.qty_solo || errors.qty_whole || errors.qty_tall || errors.qty_grande || errors.qty_venti || errors.unit) && (
-                                    <p className="text-xs text-red-500 mt-1.5">{errors.qty || errors.qty_solo || errors.qty_whole || errors.qty_tall || errors.qty_grande || errors.qty_venti || errors.unit}</p>
+                                {(errors.qty || errors.qty_solo || errors.qty_whole || errors.qty_tall || errors.qty_grande || errors.qty_venti || errors.unit || errors.ingredient) && (
+                                    <p className="text-xs text-red-500 mt-1.5">{errors.qty || errors.qty_solo || errors.qty_whole || errors.qty_tall || errors.qty_grande || errors.qty_venti || errors.unit || errors.ingredient}</p>
                                 )}
 
                                 {/* Conversion preview */}
@@ -987,7 +997,7 @@ export default function FoodItemForm({
                                     ) : (
                                         <>
                                             <p className="text-sm text-gray-400">No ingredients added yet.</p>
-                                            <p className="text-xs text-gray-300 mt-0.5">Search above to add one.</p>
+                                            <p className="text-xs text-gray-300 mt-0.5">Select from the list above to add ingredients.</p>
                                         </>
                                     )}
                                 </div>

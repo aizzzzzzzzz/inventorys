@@ -138,6 +138,9 @@ class ReportsController extends Controller
             'averageOrderValue' => $metrics['average_order_value'] ?? 0,
         ];
 
+        // ========== STOREHUB-STYLE DASHBOARD METRICS ==========
+        $dashboardMetrics = $this->getStorehubDashboardMetrics($startDateTime, $endDateTime);
+
         // ========== SALES DATA FOR DAILY OVERVIEW ==========
         $salesData = $this->getDailySalesData($startDateTime, $endDateTime);
 
@@ -157,6 +160,7 @@ class ReportsController extends Controller
             'salesRecords' => $salesRecords,
             'stockAlerts' => $stockAlerts,
             'expensesData' => $expensesData,
+            'dashboardMetrics' => $dashboardMetrics,
             'filters' => [
                 'range' => $dateFilter['range'],
                 'from' => $dateFilter['from'] ?? $startDate,
@@ -983,5 +987,152 @@ class ReportsController extends Controller
             \Log::error('Top Selling Items Error: ' . $e->getMessage());
             return [];
         }
+    }
+
+    // ==================== STOREHUB-STYLE DASHBOARD METRICS ====================
+
+    /**
+     * Build StoreHub-style per-day report dashboard rows for a date range.
+     *
+     * Each row contains:
+     *   date, total_sales, total_transactions, total_discount, discount_pct,
+     *   tax, total_rounding, shipping_fee, service_charge,
+     *   gross_profit, gross_profit_pct, total_sales_returned,
+     *   net_sales, average_net_sales, new_customers, pax
+     */
+    private function getStorehubDashboardMetrics(string $startDateTime, string $endDateTime): array
+    {
+        try {
+            $sales = Sale::whereBetween('created_at', [$startDateTime, $endDateTime])
+                ->where('status', 'completed')
+                ->orderBy('created_at')
+                ->get();
+
+            $returnedSales = Sale::whereBetween('created_at', [$startDateTime, $endDateTime])
+                ->whereIn('status', ['refunded', 'returned', 'cancelled'])
+                ->get();
+
+            // Map customer_id → first-ever purchase date for new-customer detection
+            $customerFirstDates = [];
+
+            $byDay = [];
+
+            foreach ($sales as $sale) {
+                $day = Carbon::parse($sale->created_at)->format('Y-m-d');
+                if (!isset($byDay[$day])) {
+                    $byDay[$day] = $this->emptyDayRow($day);
+                }
+
+                $byDay[$day]['total_sales']        += (float) ($sale->total_amount ?? 0);
+                $byDay[$day]['total_transactions']  += 1;
+                $byDay[$day]['total_discount']      += (float) ($sale->discount_amount ?? 0);
+                $byDay[$day]['tax']                 += (float) ($sale->tax_amount ?? $sale->tax ?? 0);
+                $byDay[$day]['total_rounding']      += (float) ($sale->rounding_amount ?? 0);
+                $byDay[$day]['shipping_fee']        += (float) ($sale->shipping_fee ?? 0);
+                $byDay[$day]['service_charge']      += (float) ($sale->service_charge ?? 0);
+                $byDay[$day]['_cogs']               += (float) ($sale->total_cost ?? 0);
+                $byDay[$day]['pax']                 += (int)   ($sale->pax ?? $sale->guest_count ?? 1);
+
+                // New customers: only count if this is their first-ever completed sale
+                if ($sale->customer_id) {
+                    if (!isset($customerFirstDates[$sale->customer_id])) {
+                        $customerFirstDates[$sale->customer_id] = Sale::where('customer_id', $sale->customer_id)
+                            ->where('status', 'completed')
+                            ->orderBy('created_at')
+                            ->value('created_at');
+                    }
+                    $first = $customerFirstDates[$sale->customer_id];
+                    if ($first && Carbon::parse($first)->format('Y-m-d') === $day) {
+                        $byDay[$day]['new_customers']++;
+                    }
+                }
+            }
+
+            foreach ($returnedSales as $ret) {
+                $day = Carbon::parse($ret->created_at)->format('Y-m-d');
+                if (isset($byDay[$day])) {
+                    $byDay[$day]['total_sales_returned'] += (float) ($ret->total_amount ?? 0);
+                }
+            }
+
+            $rows = array_map([$this, 'computeDerivedFields'], array_values($byDay));
+            usort($rows, fn($a, $b) => strcmp($a['date'], $b['date']));
+
+            // Grand total
+            $total = $this->emptyDayRow('Total');
+            foreach ($rows as $row) {
+                $total['total_sales']          += $row['total_sales'];
+                $total['total_transactions']   += $row['total_transactions'];
+                $total['total_discount']       += $row['total_discount'];
+                $total['tax']                  += $row['tax'];
+                $total['total_rounding']       += $row['total_rounding'];
+                $total['shipping_fee']         += $row['shipping_fee'];
+                $total['service_charge']       += $row['service_charge'];
+                $total['total_sales_returned'] += $row['total_sales_returned'];
+                $total['new_customers']        += $row['new_customers'];
+                $total['pax']                  += $row['pax'];
+                $total['_cogs']                += $row['_cogs'];
+            }
+
+            return [
+                'rows'  => $rows,
+                'total' => $this->computeDerivedFields($total),
+            ];
+        } catch (\Exception $e) {
+            \Log::error('StoreHub Dashboard Metrics Error: ' . $e->getMessage());
+            return ['rows' => [], 'total' => $this->computeDerivedFields($this->emptyDayRow('Total'))];
+        }
+    }
+
+    private function emptyDayRow(string $date): array
+    {
+        return [
+            'date'                => $date,
+            'total_sales'         => 0,
+            'total_transactions'  => 0,
+            'total_discount'      => 0,
+            'tax'                 => 0,
+            'total_rounding'      => 0,
+            'shipping_fee'        => 0,
+            'service_charge'      => 0,
+            'total_sales_returned'=> 0,
+            'new_customers'       => 0,
+            'pax'                 => 0,
+            '_cogs'               => 0,
+        ];
+    }
+
+    private function computeDerivedFields(array $row): array
+    {
+        $sales    = $row['total_sales'];
+        $returned = $row['total_sales_returned'];
+        $cogs     = $row['_cogs'];
+        $txns     = $row['total_transactions'];
+
+        $netSales       = $sales - $returned;
+        $grossProfit    = $netSales - $cogs;
+        $grossProfitPct = $netSales > 0 ? round(($grossProfit / $netSales) * 100, 2) : 0;
+        $discountPct    = $sales > 0    ? round(($row['total_discount'] / $sales) * 100, 2) : 0;
+        $avgNetSales    = $txns > 0     ? round($netSales / $txns, 2) : 0;
+
+        return [
+            'date'                 => $row['date'],
+            'total_sales'          => round($sales, 2),
+            'total_transactions'   => $txns,
+            'total_discount'       => round($row['total_discount'], 2),
+            'discount_pct'         => $discountPct,
+            'tax'                  => round($row['tax'], 2),
+            'total_rounding'       => round($row['total_rounding'], 2),
+            'shipping_fee'         => round($row['shipping_fee'], 2),
+            'service_charge'       => round($row['service_charge'], 2),
+            'gross_profit'         => round($grossProfit, 2),
+            'gross_profit_pct'     => $grossProfitPct,
+            'total_sales_returned' => round($returned, 2),
+            'net_sales'            => round($netSales, 2),
+            'average_net_sales'    => $avgNetSales,
+            'new_customers'        => $row['new_customers'],
+            'pax'                  => $row['pax'],
+            '_cogs'                => round($cogs, 2),
+        ];
     }
 }

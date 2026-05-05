@@ -43,6 +43,16 @@ Route::get('/', function () {
     ]);
 });
 
+// ==================== LOGO STORAGE ROUTE ====================
+// Serve uploaded logo files (no auth required for images)
+Route::get('/storage/logos/{filename}', function ($filename) {
+    $path = storage_path('app/public/logos/' . $filename);
+    if (!file_exists($path)) {
+        abort(404);
+    }
+    return response()->file($path);
+})->where('filename', '.*');
+
 // Auth routes (handled by Breeze)
 require __DIR__.'/auth.php';
 
@@ -199,6 +209,32 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
         
         // Alerts
         Route::get('/low-stock-alerts', [InventoryController::class, 'getLowStockAlerts'])->name('low-stock-alerts');
+
+        // ── Stock Value ──────────────────────────────────────────────────────────
+        Route::get('/stock-value', [InventoryController::class, 'getStockValue'])->name('stock-value');
+
+        // ── Stock Return ─────────────────────────────────────────────────────────
+        Route::get('/stock-returns',  [InventoryController::class, 'getStockReturns'])->name('stock-returns');
+        Route::post('/stock-returns', [InventoryController::class, 'storeStockReturn'])->name('stock-returns.store');
+
+        // ── Stock Take ───────────────────────────────────────────────────────────
+        Route::get('/stock-takes',  [InventoryController::class, 'getStockTakes'])->name('stock-takes');
+        Route::post('/stock-takes', [InventoryController::class, 'submitStockTake'])->name('stock-takes.store');
+
+        // ── Stock Loss Report ────────────────────────────────────────────────────
+        Route::get('/stock-losses',  [InventoryController::class, 'getStockLosses'])->name('stock-losses');
+        Route::post('/stock-losses', [InventoryController::class, 'storeStockLoss'])->name('stock-losses.store');
+
+        // ── Stock Transfer ───────────────────────────────────────────────────────
+        Route::get('/stock-transfers',  [InventoryController::class, 'getStockTransfers'])->name('stock-transfers');
+        Route::post('/stock-transfers', [InventoryController::class, 'transferStock'])->name('stock-transfers.store');
+
+        // ── Audit Trail ──────────────────────────────────────────────────────────
+        Route::get('/audit-trail', [InventoryController::class, 'getAuditTrailData'])->name('audit-trail');
+
+        // ── Wastage Record ───────────────────────────────────────────────────────
+        Route::get('/wastage',  [InventoryController::class, 'getWastageData'])->name('wastage');
+        Route::post('/wastage', [InventoryController::class, 'storeWastage'])->name('wastage.store');
 
         // Usage Report export (CSV)
         Route::get('/reports/export-usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportUsageCsv'])->name('reports.export-usage');
