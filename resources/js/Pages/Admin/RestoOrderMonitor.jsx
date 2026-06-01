@@ -40,6 +40,7 @@ import {
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { format, subDays } from 'date-fns';
+import { useRestoOrders } from '@/hooks/useReverb';
 
 export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHasNewOrder, stats = {} }) {
   const [activeTab, setActiveTab] = useState('in_progress');
@@ -202,6 +203,35 @@ export default function RestoOrderMonitor({ orders = [], hasNewOrder: initialHas
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
     };
   }, [pollForUpdates]);
+
+  // WebSocket real-time updates
+  const handleNewOrder = useCallback((order) => {
+    if (!order || !order.id) return;
+    
+    if (!seenOrderIdsRef.current.has(order.id)) {
+      seenOrderIdsRef.current.add(order.id);
+      notifiedOrderIdsRef.current.add(order.id);
+      
+      if (soundEnabled) {
+        playAlarm();
+        showNotification('🔔 New Order!', `Order #${order.txn_number || order.id} arrived`, 'success');
+      }
+      
+      pollForUpdates();
+    }
+  }, [soundEnabled, playAlarm, pollForUpdates]);
+
+  const handleStatusChange = useCallback((data) => {
+    if (!data || !data.id) return;
+    
+    setRestoOrders(prev => prev.map(order => 
+      order.id === data.id ? { ...order, status: data.status } : order
+    ));
+    
+    console.log('[Resto] Order status updated from WebSocket:', data.id, data.status);
+  }, []);
+
+  useRestoOrders(handleNewOrder, handleStatusChange);
 
   const showNotification = (title, message, type = 'info') => {
     setNotification({ title, message, type });

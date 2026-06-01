@@ -1,15 +1,18 @@
 <?php
+
 // app/Http/Controllers/Admin/PosController.php
 
 namespace App\Http\Controllers\Admin;
 
+use App\Events\KitchenOrderCreated;
+use App\Events\RestoOrderCreated;
 use App\Http\Controllers\Controller;
-use App\Models\Category;
 use App\Models\CashSession;
+use App\Models\Category;
 use App\Models\IngredientStock;
 use App\Models\InventoryPool;
-use App\Models\Item;
 use App\Models\InventoryTransaction;
+use App\Models\Item;
 use App\Models\KitchenCategory;
 use App\Models\KitchenItem;
 use App\Models\PaymentMethod;
@@ -17,19 +20,19 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\Setting;
 use App\Services\TxnSequenceService;
-use App\Services\CogsCalculator;
+use App\Traits\VATCalculations;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Auth;
-use App\Traits\VATCalculations;
+use Inertia\Inertia;
 
 class PosController extends Controller
 {
     use VATCalculations;
+
     private const LOW_STOCK_SERVING_THRESHOLD = 3;
 
     public function __construct(
@@ -50,10 +53,11 @@ class PosController extends Controller
             ->where('status', 'ready')
             ->orderBy('created_at', 'asc')
             ->get()
-            ->map(function($order) {
-                $order->items_list = $order->saleItems->map(function($saleItem) {
+            ->map(function ($order) {
+                $order->items_list = $order->saleItems->map(function ($saleItem) {
                     return $saleItem->item_name;
                 })->implode(', ');
+
                 return $order;
             });
 
@@ -63,13 +67,13 @@ class PosController extends Controller
             ->orderBy('created_at', 'desc')
             ->limit(20)
             ->get()
-            ->map(function($order) {
-                $order->items_list = $order->saleItems->map(function($saleItem) {
+            ->map(function ($order) {
+                $order->items_list = $order->saleItems->map(function ($saleItem) {
                     return $saleItem->item_name;
                 })->implode(', ');
-                $order->formatted_total = '₱' . number_format($order->total_amount, 2);
+                $order->formatted_total = '₱'.number_format($order->total_amount, 2);
                 $order->formatted_time = $order->created_at->format('h:i A');
-                
+
                 // check against the database instead of looping manually; this
                 // avoids edge cases where the category relation might be null or
                 // the value has an unexpected type
@@ -81,7 +85,7 @@ class PosController extends Controller
                 $order->room_number = $order->room_number ?? null;
                 $order->txn_number = $order->txn_number;
                 $order->order_number = $order->order_number;
-                
+
                 return $order;
             });
 
@@ -151,14 +155,14 @@ class PosController extends Controller
             ->orderBy('created_at', 'desc')
             ->limit(20)
             ->get();
-        
+
         $pendingOrders = [];
-        
+
         foreach ($orders as $order) {
-            $itemsList = $order->saleItems->map(function($saleItem) {
+            $itemsList = $order->saleItems->map(function ($saleItem) {
                 return $saleItem->item_name;
             })->implode(', ');
-            
+
             // Build items array with kitchen_status
             $items = [];
             foreach ($order->saleItems as $saleItem) {
@@ -171,18 +175,18 @@ class PosController extends Controller
                     ];
                 }
             }
-            
+
             // Check if all kitchen items are ready
-            $kitchenSaleItems = $order->saleItems->filter(fn($si) => !is_null($si->kitchen_status));
+            $kitchenSaleItems = $order->saleItems->filter(fn ($si) => ! is_null($si->kitchen_status));
             $allItemsReady = $kitchenSaleItems->isNotEmpty() && $kitchenSaleItems->every(
-                fn($si) => in_array($si->kitchen_status, ['ready', 'completed'])
+                fn ($si) => in_array($si->kitchen_status, ['ready', 'completed'])
             );
-            
+
             // Determine if order has kitchen items
             $hasKitchenItems = $this->saleHasKitchenItems((int) $order->id);
-            
+
             $paymentMethodName = $order->paymentMethod ? $order->paymentMethod->name : null;
-            
+
             $pendingOrders[] = [
                 'id' => $order->id,
                 'txn_number' => $order->txn_number,
@@ -198,11 +202,11 @@ class PosController extends Controller
                 'room_number' => $order->room_number ?? null,
                 'items_list' => $itemsList,
                 'items' => $items, // Add items with kitchen_status
-                'formatted_total' => '₱' . number_format($order->total_amount, 2),
+                'formatted_total' => '₱'.number_format($order->total_amount, 2),
                 'formatted_time' => $order->created_at->format('h:i A'),
             ];
         }
-        
+
         return response()->json([
             'success' => true,
             'pending_orders' => $pendingOrders,
@@ -231,7 +235,7 @@ class PosController extends Controller
     public function debugItem(int $id)
     {
         $item = Item::with(['category', 'ingredients.stocks.pool'])->find($id);
-        if (!$item) {
+        if (! $item) {
             return response()->json([
                 'success' => false,
                 'message' => 'Item not found',
@@ -273,23 +277,23 @@ class PosController extends Controller
         // Cashier sees ALL items — they take orders for both kitchens
         // kitchen/kitchen_resto only see their own items in POS (if they use POS at all)
         $visibilityFilter = match (true) {
-            in_array($role, ['kitchen'])        => ['kitchen', 'both'],
-            in_array($role, ['kitchen_resto'])  => ['resto', 'both'],
-            default                             => ['resto', 'kitchen', 'both'], // cashier/admin/manager sees all
+            in_array($role, ['kitchen']) => ['kitchen', 'both'],
+            in_array($role, ['kitchen_resto']) => ['resto', 'both'],
+            default => ['resto', 'kitchen', 'both'], // cashier/admin/manager sees all
         };
 
-        $kitchenCategories = KitchenCategory::with(['items' => function($query) use ($visibilityFilter) {
+        $kitchenCategories = KitchenCategory::with(['items' => function ($query) {
             $query->where('is_available', true)
                 ->orderBy('sort_order', 'asc')
                 ->orderBy('name');
         }])
-        ->where('is_active', true)
-        ->orderBy('sort_order', 'asc')
-        ->orderBy('name')
-        ->get();
+            ->where('is_active', true)
+            ->orderBy('sort_order', 'asc')
+            ->orderBy('name')
+            ->get();
 
         return $kitchenCategories->map(function ($category) {
-            $items = $category->items->map(function ($item) use ($category) {
+            $items = $category->items->map(function ($item) {
                 $poolCode = $this->resolveKitchenItemPoolCode($item);
 
                 // Build inventory snapshot for kitchen items
@@ -303,7 +307,7 @@ class PosController extends Controller
                 $item->setAttribute('inventory_status_label', $inventory['label']);
                 $item->setAttribute('inventory_available_servings', $inventory['available_servings']);
                 $item->setAttribute('inventory_available_servings_whole', $inventoryWhole['available_servings'] ?? null);
-                
+
                 // Add source field to identify this as a kitchen item
                 $item->setAttribute('source', 'kitchen');
                 $item->setAttribute('is_kitchen_category', true);
@@ -318,7 +322,9 @@ class PosController extends Controller
                 $recipe = [];
                 foreach ($item->ingredients as $ingredient) {
                     $row = $this->buildRecipeRow($ingredient);
-                    if (!$row) continue;
+                    if (! $row) {
+                        continue;
+                    }
                     $recipe[] = $row;
                 }
                 $item->setAttribute('recipe', $recipe);
@@ -408,22 +414,22 @@ class PosController extends Controller
         $role = optional(auth()->user())->role ?? 'admin';
         // Cashier sees ALL items — they take orders for both kitchens
         $visibilityFilter = match (true) {
-            in_array($role, ['kitchen'])        => ['kitchen', 'both'],
-            in_array($role, ['kitchen_resto'])  => ['resto', 'both'],
-            default                             => ['resto', 'kitchen', 'both'], // cashier/admin/manager sees all
+            in_array($role, ['kitchen']) => ['kitchen', 'both'],
+            in_array($role, ['kitchen_resto']) => ['resto', 'both'],
+            default => ['resto', 'kitchen', 'both'], // cashier/admin/manager sees all
         };
 
-        $categories = Category::with(['items' => function($query) use ($visibilityFilter) {
+        $categories = Category::with(['items' => function ($query) use ($visibilityFilter) {
             $query->with(['ingredients.stocks.pool'])
                 ->where('is_available', true)
                 ->whereIn('menu_visibility', $visibilityFilter)
                 ->orderBy('sort_order', 'asc')
                 ->orderBy('name');
         }])
-        ->where('is_active', true)
-        ->orderBy('sort_order', 'asc')
-        ->orderBy('name')
-        ->get();
+            ->where('is_active', true)
+            ->orderBy('sort_order', 'asc')
+            ->orderBy('name')
+            ->get();
 
         return $categories->map(function ($category) {
             $items = $category->items->map(function ($item) use ($category) {
@@ -438,7 +444,7 @@ class PosController extends Controller
                 $item->setAttribute('inventory_status_label', $inventory['label']);
                 $item->setAttribute('inventory_available_servings', $inventory['available_servings']);
                 $item->setAttribute('inventory_available_servings_whole', $inventoryWhole['available_servings'] ?? null);
-                
+
                 // Add source field to identify this as a resto item
                 $item->setAttribute('source', 'resto');
                 $item->setAttribute(
@@ -451,7 +457,9 @@ class PosController extends Controller
                 $recipe = [];
                 foreach ($item->ingredients as $ingredient) {
                     $row = $this->buildRecipeRow($ingredient);
-                    if (!$row) continue;
+                    if (! $row) {
+                        continue;
+                    }
                     $recipe[] = $row;
                 }
                 $item->setAttribute('recipe', $recipe);
@@ -474,10 +482,10 @@ class PosController extends Controller
         }
 
         $resolvedCategory = $category;
-        if (!$resolvedCategory && $item->relationLoaded('category')) {
+        if (! $resolvedCategory && $item->relationLoaded('category')) {
             $resolvedCategory = $item->category;
         }
-        if (!$resolvedCategory && !empty($item->category_id)) {
+        if (! $resolvedCategory && ! empty($item->category_id)) {
             $resolvedCategory = Category::find($item->category_id);
         }
 
@@ -522,12 +530,14 @@ class PosController extends Controller
             if ($required <= 0) {
                 // Dual-price items store quantities only in pivot->notes as [dual:solo:whole]
                 $dualNotes = (string) ($ingredient->pivot->notes ?? '');
-                if (!preg_match('/^\[dual:[\d.]+:[\d.]+\]/', $dualNotes)) {
+                if (! preg_match('/^\[dual:[\d.]+:[\d.]+\]/', $dualNotes)) {
                     continue;
                 }
                 preg_match('/^\[dual:([\d.]+):[\d.]+\]/', $dualNotes, $dualM);
                 $required = (float) $dualM[1];
-                if ($required <= 0) continue;
+                if ($required <= 0) {
+                    continue;
+                }
             }
 
             $available = $this->availableIngredientQuantityForPool($ingredient, $poolCode);
@@ -581,7 +591,7 @@ class PosController extends Controller
     private function resolveIngredientRequiredQuantity($ingredient, ?string $portion): float
     {
         $required = (float) ($ingredient->pivot->quantity_required ?? 0);
-        if (!$portion) {
+        if (! $portion) {
             return $required;
         }
 
@@ -601,7 +611,7 @@ class PosController extends Controller
         $stockUnit = (string) ($ingredient->unit ?? '');
         $piecesPerBox = ($ingredient->pieces_per_box > 0) ? (int) $ingredient->pieces_per_box : null;
 
-        if ($required <= 0 && !preg_match('/^\[dual:([\d.]+):([\d.]+)\]\s*/', $notes)) {
+        if ($required <= 0 && ! preg_match('/^\[dual:([\d.]+):([\d.]+)\]\s*/', $notes)) {
             return null;
         }
 
@@ -731,8 +741,8 @@ class PosController extends Controller
                 continue;
             }
 
-            $key = $source . ':' . $itemId . ':' . ($portion ?: 'single');
-            if (!isset($requestedLines[$key])) {
+            $key = $source.':'.$itemId.':'.($portion ?: 'single');
+            if (! isset($requestedLines[$key])) {
                 $requestedLines[$key] = [
                     'id' => $itemId,
                     'quantity' => 0,
@@ -782,7 +792,7 @@ class PosController extends Controller
                 ? $kitchenItems->get($line['id'])
                 : $menuItems->get($line['id']);
 
-            if (!$item) {
+            if (! $item) {
                 continue;
             }
 
@@ -791,6 +801,7 @@ class PosController extends Controller
                     'type' => 'unavailable',
                     'name' => (string) $item->name,
                 ];
+
                 continue;
             }
 
@@ -825,13 +836,14 @@ class PosController extends Controller
 
         foreach ($issues as $issue) {
             if (($issue['type'] ?? '') === 'unavailable') {
-                $lines[] = '- ' . $issue['name'] . ' is currently unavailable.';
+                $lines[] = '- '.$issue['name'].' is currently unavailable.';
+
                 continue;
             }
 
             $available = (int) ($issue['available'] ?? 0);
             $unit = (string) ($issue['unit'] ?? 'item');
-            $unitLabel = $available === 1 ? $unit : $unit . 's';
+            $unitLabel = $available === 1 ? $unit : $unit.'s';
 
             $lines[] = sprintf(
                 '- %s: requested %d, available %d %s.',
@@ -853,20 +865,20 @@ class PosController extends Controller
             ->orderBy('created_at', 'desc')
             ->limit(20)
             ->get();
-        
+
         $pendingOrders = [];
-        
+
         foreach ($orders as $order) {
-            $itemsList = $order->saleItems->map(function($saleItem) {
+            $itemsList = $order->saleItems->map(function ($saleItem) {
                 return $saleItem->item_name;
             })->implode(', ');
-            
+
             // Check if order has kitchen items using a dedicated query
             $hasKitchenItems = $this->saleHasKitchenItems((int) $order->id);
-            
+
             // Get payment method name
             $paymentMethodName = $order->paymentMethod ? $order->paymentMethod->name : null;
-            
+
             $pendingOrders[] = [
                 'id' => $order->id,
                 'txn_number' => $order->txn_number,
@@ -880,7 +892,7 @@ class PosController extends Controller
                 'payment_method_name' => $paymentMethodName,
                 'room_number' => $order->room_number ?? null,
                 'items_list' => $itemsList,
-                'formatted_total' => '₱' . number_format($order->total_amount, 2),
+                'formatted_total' => '₱'.number_format($order->total_amount, 2),
                 'formatted_time' => $order->created_at->format('h:i A'),
             ];
         }
@@ -916,7 +928,7 @@ class PosController extends Controller
 
         $hasKitchenCategories = Category::where('is_kitchen_category', 1)->exists();
 
-        if (!$hasKitchenCategories) {
+        if (! $hasKitchenCategories) {
             Log::warning('No kitchen categories configured; treating ordered items as kitchen items.', [
                 'item_ids' => $itemIds,
             ]);
@@ -938,14 +950,14 @@ class PosController extends Controller
 
             // Get available payment method IDs from database for validation
             $availablePaymentMethodIds = PaymentMethod::where('is_active', true)->pluck('id')->toArray();
-            
+
             // Log available payment methods for debugging
             Log::info('Available payment method IDs:', ['ids' => $availablePaymentMethodIds]);
-            
+
             // If payment methods exist in DB, validate against them; otherwise accept any integer
             $paymentMethodRule = 'required|integer';
-            if (!empty($availablePaymentMethodIds)) {
-                $paymentMethodRule = 'required|integer|in:' . implode(',', $availablePaymentMethodIds);
+            if (! empty($availablePaymentMethodIds)) {
+                $paymentMethodRule = 'required|integer|in:'.implode(',', $availablePaymentMethodIds);
                 Log::info('Using strict payment method validation with IDs:', $availablePaymentMethodIds);
             } else {
                 Log::warning('No active payment methods found in database - using relaxed validation');
@@ -957,10 +969,10 @@ class PosController extends Controller
                 'items.*.quantity' => 'required|integer|min:1',
                 'items.*.price' => 'required|numeric|min:0',
                 'items.*.name' => 'required|string',
-                'items.*.portion'     => 'nullable|in:solo,whole',
-                'items.*.notes'       => 'nullable|string',
-                'items.*.source'      => 'nullable|in:resto,kitchen',
-                'items.*.size_name'   => 'nullable|string|max:50',
+                'items.*.portion' => 'nullable|in:solo,whole',
+                'items.*.notes' => 'nullable|string',
+                'items.*.source' => 'nullable|in:resto,kitchen',
+                'items.*.size_name' => 'nullable|string|max:50',
                 'items.*.temperature' => 'nullable|in:hot,iced',
                 'order_type' => 'required|in:dine_in,takeout,delivery',
                 'customer_name' => 'nullable|string|max:255',
@@ -990,15 +1002,13 @@ class PosController extends Controller
 
             DB::beginTransaction();
 
-            // Re-validate stock availability inside the transaction so lockForUpdate
-            // in deductInventory covers any concurrent orders placed simultaneously.
             $stockIssues = $this->validateOrderStockAvailability($validated['items']);
-            if (!empty($stockIssues)) {
+            if (! empty($stockIssues)) {
                 DB::rollBack();
                 throw new \Exception($this->formatOrderStockIssues($stockIssues));
             }
 
-            $subtotal = collect($validated['items'])->sum(function($item) {
+            $subtotal = collect($validated['items'])->sum(function ($item) {
                 return $item['price'] * $item['quantity'];
             });
 
@@ -1006,7 +1016,7 @@ class PosController extends Controller
 
             // Employee discount (computed on frontend)
             $employeeDiscount = 0;
-            if (!empty($validated['is_employee'])) {
+            if (! empty($validated['is_employee'])) {
                 $employeeDiscount = (float) ($validated['employee_discount_amount'] ?? 0);
             }
 
@@ -1053,25 +1063,25 @@ class PosController extends Controller
 
             // determine which item IDs are considered kitchen items using a single query
             $itemIds = collect($validated['items'])->pluck('id')->toArray();
-            
+
             Log::info('Item IDs from order:', ['item_ids' => $itemIds]);
-            
+
             $kitchenItemIds = $this->kitchenItemIdsForOrder($itemIds);
 
             $hasKitchenSourceItems = collect($validated['items'])
                 ->contains(fn ($line) => ($line['source'] ?? null) === 'kitchen');
             $hasKitchenItems = $hasKitchenSourceItems || count($kitchenItemIds) > 0;
-            
+
             // Get category info for each item to debug
             $itemsWithCategories = Item::with('category')
                 ->whereIn('id', $itemIds)
                 ->get()
-                ->map(function($item) {
+                ->map(function ($item) {
                     return [
                         'id' => $item->id,
                         'name' => $item->name,
                         'category' => $item->category ? $item->category->name : 'no category',
-                        'is_kitchen_category' => $item->category ? $item->category->is_kitchen_category : false
+                        'is_kitchen_category' => $item->category ? $item->category->is_kitchen_category : false,
                     ];
                 });
 
@@ -1089,7 +1099,7 @@ class PosController extends Controller
             Log::info('Initial status determination:', [
                 'has_kitchen_items' => $hasKitchenItems,
                 'initialStatus' => $initialStatus,
-                'initialKitchenStatus' => $initialKitchenStatus
+                'initialKitchenStatus' => $initialKitchenStatus,
             ]);
 
             // Log before creating sale
@@ -1115,7 +1125,7 @@ class PosController extends Controller
                 'discount_type' => $validated['discount_type'] ?? 'none',
                 'discount_value' => $validated['discount_value'] ?? 0,
                 'payment_method_id' => $isPersonal ? null : $validated['payment_method_id'],
-                'paid_at' => !$hasKitchenItems ? now() : null,
+                'paid_at' => ! $hasKitchenItems ? now() : null,
                 'cash_received' => $validated['cash_received'] ?? null,
                 'change_due' => $validated['change_due'] ?? null,
                 'vatable_total' => $vatBreakdown['vatable_total'],
@@ -1131,7 +1141,7 @@ class PosController extends Controller
                 'room_number' => $sale->room_number,
                 'customer_name' => $sale->customer_name,
                 'status' => $sale->status,
-                'kitchen_status' => $sale->kitchen_status
+                'kitchen_status' => $sale->kitchen_status,
             ]);
 
             foreach ($validated['items'] as $item) {
@@ -1141,7 +1151,7 @@ class PosController extends Controller
 
                 // Items from the regular menu can still be "kitchen" by category.
                 // Treat them as kitchen for status/queueing, but keep item_id to avoid FK issues.
-                $isKitchenCategoryItem = !$isKitchenSource && in_array($item['id'], $kitchenItemIds, true);
+                $isKitchenCategoryItem = ! $isKitchenSource && in_array($item['id'], $kitchenItemIds, true);
                 $isKitchenItem = $isKitchenSource || $isKitchenCategoryItem;
 
                 $saleItemData = [
@@ -1169,7 +1179,7 @@ class PosController extends Controller
                     // Items with menu_visibility='both' or 'kitchen' go to kitchen
                     // Items with menu_visibility='resto' or 'both' go to resto kitchen (kitchen_resto role)
                     $itemVisibility = Item::where('id', $item['id'])->value('menu_visibility') ?? 'both';
-                    
+
                     // For 'both' visibility, we default to 'resto' kitchen_type
                     // The KitchenOrderController's isKitchenSaleItemForRole method handles routing to both kitchens
                     // based on the original item's menu_visibility
@@ -1182,17 +1192,17 @@ class PosController extends Controller
                         // KitchenOrderController will show it in both views based on menu_visibility
                         $saleItemData['kitchen_type'] = 'resto';
                     }
-                    
+
                     Log::info('POS Item kitchen routing', [
                         'item_id' => $item['id'],
                         'item_name' => $item['name'],
                         'menu_visibility' => $itemVisibility,
-                        'assigned_kitchen_type' => $saleItemData['kitchen_type']
+                        'assigned_kitchen_type' => $saleItemData['kitchen_type'],
                     ]);
                 }
 
                 $saleItem = SaleItem::create($saleItemData);
-                
+
                 Log::info('Created sale item:', [
                     'sale_item_id' => $saleItem->id,
                     'item_id' => $item['id'],
@@ -1200,18 +1210,17 @@ class PosController extends Controller
                     'is_kitchen_item' => $isKitchenItem,
                     'source' => $source,
                     'kitchen_source' => $isKitchenSource,
-                    'kitchen_status' => $saleItem->kitchen_status ?? 'not set'
+                    'kitchen_status' => $saleItem->kitchen_status ?? 'not set',
                 ]);
 
             }
 
-            
             // after sale items are created double-check the status in case the
             // initial detection missed something (e.g. category relationship was
             // null or cast weirdly). this extra query guarantees the order will
             // appear on the kitchen display whenever any of its items are
             // flagged as kitchen items.
-            if (!$hasKitchenItems) {
+            if (! $hasKitchenItems) {
                 $actualKitchen = $this->saleHasKitchenItems((int) $sale->id);
 
                 if ($actualKitchen) {
@@ -1224,7 +1233,7 @@ class PosController extends Controller
                     Log::info('Re‑flagged order as having kitchen items after creation', [
                         'order_id' => $sale->id,
                         'new_status' => 'pending',
-                        'new_kitchen_status' => 'pending'
+                        'new_kitchen_status' => 'pending',
                     ]);
                 }
             }
@@ -1234,20 +1243,20 @@ class PosController extends Controller
                 $this->deductInventory($sale);
             } catch (\Exception $e) {
                 DB::rollBack();
-                Log::error('Inventory deduction failed: ' . $e->getMessage());
+                Log::error('Inventory deduction failed: '.$e->getMessage());
                 throw $e; // Re-throw to be caught by outer catch
             }
 
             // Calculate and save COGS data
             try {
                 $sale->saveCostData();
-                Log::info('COGS calculated for order #' . $sale->id, [
+                Log::info('COGS calculated for order #'.$sale->id, [
                     'total_cost' => $sale->total_cost,
                     'gross_profit' => $sale->gross_profit,
-                    'profit_margin' => $sale->profit_margin
+                    'profit_margin' => $sale->profit_margin,
                 ]);
             } catch (\Exception $e) {
-                Log::error('COGS calculation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                Log::error('COGS calculation failed for order #'.$sale->id.': '.$e->getMessage());
                 // Don't fail the order, just log the error
             }
 
@@ -1255,30 +1264,80 @@ class PosController extends Controller
             try {
                 $invoiceNumber = $sale->generateInvoiceNumber();
                 $sale->update(['invoice_number' => $invoiceNumber]);
-                Log::info('Invoice number generated for order #' . $sale->id . ': ' . $invoiceNumber);
+                Log::info('Invoice number generated for order #'.$sale->id.': '.$invoiceNumber);
             } catch (\Exception $e) {
-                Log::error('Invoice number generation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                Log::error('Invoice number generation failed for order #'.$sale->id.': '.$e->getMessage());
                 // Don't fail the order, just log the error
             }
 
             DB::commit();
 
+            // Broadcast order created events
+            $sale->load(['saleItems', 'paymentMethod']);
+            if ($hasKitchenItems) {
+                event(new KitchenOrderCreated($sale));
+            } else {
+                event(new RestoOrderCreated($sale));
+            }
+
             // Update menu last updated timestamp
             cache()->put('menu_last_updated', time(), 3600);
 
-            $successMessage = '✅ Order #' . $sale->id . ' placed successfully!';
+            $successMessage = '✅ Order #'.$sale->id.' placed successfully!';
             if ($hasKitchenItems) {
-                $successMessage .= " Kitchen items sent to kitchen.";
+                $successMessage .= ' Kitchen items sent to kitchen.';
             } else {
-                $successMessage .= " Order completed.";
+                $successMessage .= ' Order completed.';
             }
 
             Log::info('========== ORDER CREATED SUCCESSFULLY ==========', [
                 'order_id' => $sale->id,
                 'final_status' => $sale->status,
                 'final_kitchen_status' => $sale->kitchen_status,
-                'has_kitchen_items' => $hasKitchenItems
+                'has_kitchen_items' => $hasKitchenItems,
             ]);
+
+            // Build receipt data for new order
+            $sale->load(['saleItems.item', 'saleItems.kitchenItem', 'paymentMethod', 'user']);
+            $receiptItems = $sale->saleItems->map(function ($saleItem) {
+                $itemName = $saleItem->item_name ??
+                           optional($saleItem->item)->name ??
+                           optional($saleItem->kitchenItem)->name ??
+                           'Unknown Item';
+
+                return [
+                    'name' => $itemName,
+                    'quantity' => (int) $saleItem->quantity,
+                    'price' => (float) $saleItem->unit_price,
+                    'subtotal' => (float) ($saleItem->unit_price * $saleItem->quantity),
+                ];
+            })->values()->toArray();
+
+            $settings = Setting::getMany([
+                'business_name',
+                'business_tagline',
+                'address',
+                'receipt_header',
+                'receipt_footer',
+            ]);
+
+            $receiptData = [
+                'order_id' => $sale->id,
+                'txn_number' => $sale->txn_number,
+                'invoice_number' => $sale->invoice_number,
+                'date' => $sale->created_at->format('Y-m-d H:i:s'),
+                'cashier' => $sale->user?->name ?? 'Unknown',
+                'subtotal' => (float) $sale->subtotal,
+                'discount' => (float) $sale->discount_amount,
+                'service_charge' => (float) $sale->service_charge_amount,
+                'total' => (float) $totalAmount,
+                'payment_method' => $sale->paymentMethod?->name ?? 'N/A',
+                'cash_received' => $sale->cash_received ? (float) $sale->cash_received : null,
+                'change_due' => $sale->change_due ? (float) $sale->change_due : null,
+                'receipt_header' => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
+                'receipt_footer' => $settings['receipt_footer'] ?? 'Please come again',
+                'items' => $receiptItems,
+            ];
 
             return redirect()->route('admin.pos.index')->with([
                 'success' => $successMessage,
@@ -1289,21 +1348,22 @@ class PosController extends Controller
                     'order_number' => $sale->order_number,
                     'txn_number' => $sale->txn_number,
                     'has_kitchen_items' => $hasKitchenItems,
-                ]
+                ],
+                'receipt' => $receiptData,
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            
+
             Log::error('========== ORDER FAILED ==========');
-            Log::error('Error: ' . $e->getMessage());
-            
+            Log::error('Error: '.$e->getMessage());
+
             return redirect()->route('admin.pos.index')->with([
-                'error' => '❌ Failed to place order: ' . $e->getMessage()
+                'error' => '❌ Failed to place order: '.$e->getMessage(),
             ]);
         }
     }
-    
+
     public function markAsPaid(Request $request, Sale $sale)
     {
         try {
@@ -1322,16 +1382,16 @@ class PosController extends Controller
             $sale->update($updateData);
 
             // Calculate and save COGS data if not already calculated
-            if (!$sale->total_cost) {
+            if (! $sale->total_cost) {
                 try {
                     $sale->saveCostData();
-                    Log::info('COGS calculated for order #' . $sale->id . ' (markAsPaid)', [
+                    Log::info('COGS calculated for order #'.$sale->id.' (markAsPaid)', [
                         'total_cost' => $sale->total_cost,
                         'gross_profit' => $sale->gross_profit,
-                        'profit_margin' => $sale->profit_margin
+                        'profit_margin' => $sale->profit_margin,
                     ]);
                 } catch (\Exception $e) {
-                    Log::error('COGS calculation failed for order #' . $sale->id . ': ' . $e->getMessage());
+                    Log::error('COGS calculation failed for order #'.$sale->id.': '.$e->getMessage());
                 }
             }
 
@@ -1340,12 +1400,12 @@ class PosController extends Controller
             // Update menu last updated timestamp to trigger POS refresh
             cache()->put('menu_last_updated', time(), 3600);
 
-            return redirect()->route('admin.pos.index')->with('success', '✅ Order #' . $sale->id . ' marked as paid successfully!');
+            return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as paid successfully!');
 
         } catch (\Exception $e) {
             DB::rollBack();
 
-            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as paid: ' . $e->getMessage());
+            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as paid: '.$e->getMessage());
         }
     }
 
@@ -1362,7 +1422,7 @@ class PosController extends Controller
 
                 return response()->json([
                     'success' => true,
-                    'message' => 'Order #' . $order->id . ' is already cancelled.',
+                    'message' => 'Order #'.$order->id.' is already cancelled.',
                 ]);
             }
 
@@ -1385,10 +1445,11 @@ class PosController extends Controller
                             optional($saleItem->item)->name ??
                             optional($saleItem->kitchenItem)->name ??
                             'Unknown Item';
+
                 return [
-                    'name'     => $itemName,
+                    'name' => $itemName,
                     'quantity' => (int) $saleItem->quantity,
-                    'price'    => (float) $saleItem->unit_price,
+                    'price' => (float) $saleItem->unit_price,
                     'subtotal' => (float) ($saleItem->unit_price * $saleItem->quantity),
                 ];
             })->values()->toArray();
@@ -1400,36 +1461,36 @@ class PosController extends Controller
             ]);
 
             $receiptData = [
-                'order_number'          => $order->order_number,
-                'txn_number'            => $order->txn_number,
-                'created_at'            => $order->created_at->format('M d, Y h:i A'),
-                'status'                => 'cancelled',
-                'business_name'         => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
-                'business_tagline'      => $settings['business_tagline'] ?? null,
-                'business_address'      => $settings['address'] ?? null,
-                'receipt_header'        => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
-                'receipt_footer'        => $settings['receipt_footer'] ?? 'Please come again',
-                'customer_name'         => $order->customer_name ?? 'Walk-in Customer',
-                'cashier_name'          => optional($order->user)->name ?? '—',
-                'room_number'           => $order->room_number ?? null,
-                'payment_method'        => optional($order->paymentMethod)->name ?? 'Cash',
-                'cash_received'         => $order->cash_received !== null ? (float) $order->cash_received : null,
-                'change_due'            => $order->change_due !== null ? (float) $order->change_due : null,
-                'subtotal'              => (float) ($order->subtotal ?? 0),
-                'discount_amount'       => (float) ($order->discount_amount ?? 0),
+                'order_number' => $order->order_number,
+                'txn_number' => $order->txn_number,
+                'created_at' => $order->created_at->format('M d, Y h:i A'),
+                'status' => 'cancelled',
+                'business_name' => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
+                'business_tagline' => $settings['business_tagline'] ?? null,
+                'business_address' => $settings['address'] ?? null,
+                'receipt_header' => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
+                'receipt_footer' => $settings['receipt_footer'] ?? 'Please come again',
+                'customer_name' => $order->customer_name ?? 'Walk-in Customer',
+                'cashier_name' => optional($order->user)->name ?? '—',
+                'room_number' => $order->room_number ?? null,
+                'payment_method' => optional($order->paymentMethod)->name ?? 'Cash',
+                'cash_received' => $order->cash_received !== null ? (float) $order->cash_received : null,
+                'change_due' => $order->change_due !== null ? (float) $order->change_due : null,
+                'subtotal' => (float) ($order->subtotal ?? 0),
+                'discount_amount' => (float) ($order->discount_amount ?? 0),
                 'service_charge_amount' => (float) ($order->service_charge_amount ?? 0),
-                'service_charge_rate'   => (int) ($settings['service_charge'] ?? 10),
-                'tax_rate'              => (int) ($settings['tax_rate'] ?? 12),
-                'items'                 => $receiptItems,
-                'show_tax'              => (bool) ($settings['show_tax'] ?? true),
-                'show_service_charge'   => (bool) ($settings['show_service_charge'] ?? true),
-                'vat_exempt_sales'      => 0.00,
-                'zero_rated_sales'      => 0.00,
+                'service_charge_rate' => (int) ($settings['service_charge'] ?? 10),
+                'tax_rate' => (int) ($settings['tax_rate'] ?? 12),
+                'items' => $receiptItems,
+                'show_tax' => (bool) ($settings['show_tax'] ?? true),
+                'show_service_charge' => (bool) ($settings['show_service_charge'] ?? true),
+                'vat_exempt_sales' => 0.00,
+                'zero_rated_sales' => 0.00,
             ];
 
             return response()->json([
                 'success' => true,
-                'message' => 'Order #' . $order->id . ' cancelled and stock restored.',
+                'message' => 'Order #'.$order->id.' cancelled and stock restored.',
                 'receipt' => $receiptData,
             ]);
         } catch (\Exception $e) {
@@ -1451,17 +1512,17 @@ class PosController extends Controller
         try {
             if (in_array($sale->status, ['completed', 'cancelled'])) {
                 return redirect()->route('admin.pos.index')->with('error',
-                    '❌ Cannot mark order #' . $sale->id . ' as ready — it is already ' . $sale->status . '.');
+                    '❌ Cannot mark order #'.$sale->id.' as ready — it is already '.$sale->status.'.');
             }
 
             $sale->update([
                 'status' => 'ready',
             ]);
 
-            return redirect()->route('admin.pos.index')->with('success', '✅ Order #' . $sale->id . ' marked as ready for payment!');
+            return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as ready for payment!');
 
         } catch (\Exception $e) {
-            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as ready: ' . $e->getMessage());
+            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as ready: '.$e->getMessage());
         }
     }
 
@@ -1473,10 +1534,10 @@ class PosController extends Controller
                 'kitchen_status' => 'preparing',
             ]);
 
-            return redirect()->route('admin.pos.index')->with('success', '✅ Order #' . $sale->id . ' marked as preparing!');
+            return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as preparing!');
 
         } catch (\Exception $e) {
-            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as preparing: ' . $e->getMessage());
+            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as preparing: '.$e->getMessage());
         }
     }
 
@@ -1495,7 +1556,7 @@ class PosController extends Controller
 
             // Update all kitchen items to ready
             $kitchenItems = $this->kitchenSaleItemsQuery((int) $order->id)->get();
-                
+
             foreach ($kitchenItems as $item) {
                 $item->update([
                     'kitchen_status' => 'ready',
@@ -1509,17 +1570,17 @@ class PosController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Order #' . $order->id . ' is ready'
+                'message' => 'Order #'.$order->id.' is ready',
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            
-            Log::error('Kitchen ready failed: ' . $e->getMessage());
-            
+
+            Log::error('Kitchen ready failed: '.$e->getMessage());
+
             return response()->json([
                 'success' => false,
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -1531,30 +1592,30 @@ class PosController extends Controller
     {
         try {
             Log::info('Starting complete order', [
-                'order_id' => $order->id, 
+                'order_id' => $order->id,
                 'current_status' => $order->status,
-                'kitchen_status' => $order->kitchen_status
+                'kitchen_status' => $order->kitchen_status,
             ]);
 
             if ($order->status === 'completed') {
                 return response()->json([
                     'success' => false,
-                    'error' => 'Order #' . $order->id . ' is already completed.',
+                    'error' => 'Order #'.$order->id.' is already completed.',
                 ], 422);
             }
-            
+
             DB::beginTransaction();
 
             // Check if order has kitchen items by looking at the items directly
             $hasKitchenItems = false;
             $allKitchenItemsReady = true;
             $unreadyItems = [];
-            
+
             // Get all sale items for this order
             $saleItems = SaleItem::with(['item.category', 'kitchenItem.category'])
                 ->where('sale_id', $order->id)
                 ->get();
-            
+
             foreach ($saleItems as $saleItem) {
                 $isKitchen = $this->isKitchenSaleItem($saleItem);
 
@@ -1566,14 +1627,14 @@ class PosController extends Controller
                     if ($itemStatus !== 'ready' && $itemStatus !== 'completed') {
                         $allKitchenItemsReady = false;
                         $itemName = optional($saleItem->item)->name ?? optional($saleItem->kitchenItem)->name ?? 'Unknown Item';
-                        $unreadyItems[] = $itemName . ' (' . $itemStatus . ')';
+                        $unreadyItems[] = $itemName.' ('.$itemStatus.')';
                     }
                 }
             }
 
             // If order has kitchen items and they're not all ready, prevent completion
-            if ($hasKitchenItems && !$allKitchenItemsReady) {
-                $errorMessage = 'Cannot complete order - kitchen items not ready: ' . implode(', ', $unreadyItems);
+            if ($hasKitchenItems && ! $allKitchenItemsReady) {
+                $errorMessage = 'Cannot complete order - kitchen items not ready: '.implode(', ', $unreadyItems);
                 Log::warning($errorMessage);
                 throw new \Exception($errorMessage);
             }
@@ -1581,29 +1642,29 @@ class PosController extends Controller
             // Update order status - only update columns that exist
             $updateData = [
                 'status' => 'completed',
-                'kitchen_status' => 'completed'
+                'kitchen_status' => 'completed',
             ];
-            
+
             // Add payment details if provided in request
             if ($request->has('payment_method_id')) {
                 $updateData['payment_method_id'] = $request->payment_method_id;
             }
-            
+
             if ($request->has('cash_received')) {
                 $updateData['cash_received'] = $request->cash_received;
             }
-            
+
             if ($request->has('change_due')) {
                 $updateData['change_due'] = $request->change_due;
             }
-            
+
             // Guard against environments where this column has not been migrated yet
             if (Schema::hasColumn('sales', 'completed_at')) {
                 $updateData['completed_at'] = now();
             } else {
                 Log::info('completed_at column does not exist, skipping');
             }
-            
+
             $order->update($updateData);
 
             // Update all kitchen items to completed
@@ -1616,13 +1677,13 @@ class PosController extends Controller
             // Calculate and save COGS data
             try {
                 $order->saveCostData();
-                Log::info('COGS calculated for completed order #' . $order->id, [
+                Log::info('COGS calculated for completed order #'.$order->id, [
                     'total_cost' => $order->total_cost,
                     'gross_profit' => $order->gross_profit,
-                    'profit_margin' => $order->profit_margin
+                    'profit_margin' => $order->profit_margin,
                 ]);
             } catch (\Exception $e) {
-                Log::error('COGS calculation failed for order #' . $order->id . ': ' . $e->getMessage());
+                Log::error('COGS calculation failed for order #'.$order->id.': '.$e->getMessage());
             }
 
             Log::info('Kitchen items marked as completed for order', ['order_id' => $order->id]);
@@ -1636,23 +1697,23 @@ class PosController extends Controller
 
             // Reload order with full relationships for receipt
             $order->load([
-                'saleItems.item', 
-                'saleItems.kitchenItem', 
+                'saleItems.item',
+                'saleItems.kitchenItem',
                 'paymentMethod',
-                'user' // cashier
+                'user', // cashier
             ]);
 
             // Format items for receipt
             $receiptItems = $order->saleItems->map(function ($saleItem) {
-                $itemName = $saleItem->item_name ?? 
-                           optional($saleItem->item)->name ?? 
-                           optional($saleItem->kitchenItem)->name ?? 
+                $itemName = $saleItem->item_name ??
+                           optional($saleItem->item)->name ??
+                           optional($saleItem->kitchenItem)->name ??
                            'Unknown Item';
-                
+
                 return [
-                    'name'     => $itemName,
+                    'name' => $itemName,
                     'quantity' => (int) $saleItem->quantity,
-                    'price'    => (float) $saleItem->unit_price,
+                    'price' => (float) $saleItem->unit_price,
                     'subtotal' => (float) ($saleItem->unit_price * $saleItem->quantity),
                 ];
             })->values()->toArray();
@@ -1673,59 +1734,59 @@ class PosController extends Controller
             // Build receipt data
             $receiptData = [
                 // Order info
-                'order_number'          => $order->order_number,
-                'txn_number'            => $order->txn_number,
-                'created_at'            => $order->created_at->format('M d, Y h:i A'),
-                'status'                => $order->status,
+                'order_number' => $order->order_number,
+                'txn_number' => $order->txn_number,
+                'created_at' => $order->created_at->format('M d, Y h:i A'),
+                'status' => $order->status,
                 // Business info
-                'business_name'         => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
-                'business_tagline'      => $settings['business_tagline'] ?? null,
-                'business_address'      => $settings['address'] ?? null,
+                'business_name' => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
+                'business_tagline' => $settings['business_tagline'] ?? null,
+                'business_address' => $settings['address'] ?? null,
                 // Header/Footer
-                'receipt_header'        => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
-                'receipt_footer'        => $settings['receipt_footer'] ?? 'Please come again',
+                'receipt_header' => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
+                'receipt_footer' => $settings['receipt_footer'] ?? 'Please come again',
                 // Customer info
-                'customer_name'         => $order->customer_name ?? 'Walk-in Customer',
-                'cashier_name'          => optional($order->user)->name ?? '—',
-                'room_number'           => $order->room_number ?? null,
+                'customer_name' => $order->customer_name ?? 'Walk-in Customer',
+                'cashier_name' => optional($order->user)->name ?? '—',
+                'room_number' => $order->room_number ?? null,
                 // Payment info
-                'payment_method'        => optional($order->paymentMethod)->name ?? 'Cash',
-                'cash_received'         => $order->cash_received !== null ? (float) $order->cash_received : null,
-                'change_due'            => $order->change_due !== null ? (float) $order->change_due : null,
+                'payment_method' => optional($order->paymentMethod)->name ?? 'Cash',
+                'cash_received' => $order->cash_received !== null ? (float) $order->cash_received : null,
+                'change_due' => $order->change_due !== null ? (float) $order->change_due : null,
                 // Financial data
-                'subtotal'              => (float) $order->subtotal,
-                'discount_amount'       => (float) ($order->discount_amount ?? 0),
+                'subtotal' => (float) $order->subtotal,
+                'discount_amount' => (float) ($order->discount_amount ?? 0),
                 'service_charge_amount' => (float) ($order->service_charge_amount ?? 0),
-                'service_charge_rate'   => (int) ($settings['service_charge'] ?? 10),
-                'tax_rate'              => (int) ($settings['tax_rate'] ?? 12),
+                'service_charge_rate' => (int) ($settings['service_charge'] ?? 10),
+                'tax_rate' => (int) ($settings['tax_rate'] ?? 12),
                 // Items
-                'items'                 => $receiptItems,
+                'items' => $receiptItems,
                 // Display flags
-                'show_tax'              => (bool) ($settings['show_tax'] ?? true),
-                'show_service_charge'   => (bool) ($settings['show_service_charge'] ?? true),
+                'show_tax' => (bool) ($settings['show_tax'] ?? true),
+                'show_service_charge' => (bool) ($settings['show_service_charge'] ?? true),
                 // VAT breakdown
-                'vat_exempt_sales'      => 0.00,
-                'zero_rated_sales'      => 0.00,
+                'vat_exempt_sales' => 0.00,
+                'zero_rated_sales' => 0.00,
             ];
 
             return response()->json([
                 'success' => true,
-                'message' => 'Order #' . $order->id . ' completed successfully!',
+                'message' => 'Order #'.$order->id.' completed successfully!',
                 'receipt' => $receiptData,
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            
+
             Log::error('Failed to complete order', [
                 'order_id' => $order->id ?? null,
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
+                'trace' => $e->getTraceAsString(),
             ]);
-            
+
             return response()->json([
                 'success' => false,
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -1736,30 +1797,30 @@ class PosController extends Controller
     public function getReceipt(Request $request, Sale $order)
     {
         // Allow receipt for completed or cancelled orders
-        if (!in_array($order->status, ['completed', 'cancelled'])) {
+        if (! in_array($order->status, ['completed', 'cancelled'])) {
             return response()->json([
                 'success' => false,
-                'error' => 'Order is not completed yet'
+                'error' => 'Order is not completed yet',
             ], 400);
         }
 
         $order->load([
-            'saleItems.item', 
-            'saleItems.kitchenItem', 
+            'saleItems.item',
+            'saleItems.kitchenItem',
             'paymentMethod',
-            'user'
+            'user',
         ]);
 
         $receiptItems = $order->saleItems->map(function ($saleItem) {
-            $itemName = $saleItem->item_name ?? 
-                       optional($saleItem->item)->name ?? 
-                       optional($saleItem->kitchenItem)->name ?? 
+            $itemName = $saleItem->item_name ??
+                       optional($saleItem->item)->name ??
+                       optional($saleItem->kitchenItem)->name ??
                        'Unknown Item';
-            
+
             return [
-                'name'     => $itemName,
+                'name' => $itemName,
                 'quantity' => (int) $saleItem->quantity,
-                'price'    => (float) $saleItem->unit_price,
+                'price' => (float) $saleItem->unit_price,
                 'subtotal' => (float) ($saleItem->unit_price * $saleItem->quantity),
             ];
         })->values()->toArray();
@@ -1779,30 +1840,30 @@ class PosController extends Controller
         return response()->json([
             'success' => true,
             'receipt' => [
-                'order_number'   => $order->order_number,
-                'txn_number'     => $order->txn_number,
-                'created_at'     => $order->created_at->format('M d, Y h:i A'),
-                'status'         => $order->status,
-                'business_name'  => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
+                'order_number' => $order->order_number,
+                'txn_number' => $order->txn_number,
+                'created_at' => $order->created_at->format('M d, Y h:i A'),
+                'status' => $order->status,
+                'business_name' => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
                 'business_tagline' => $settings['business_tagline'] ?? null,
                 'business_address' => $settings['address'] ?? null,
                 'receipt_header' => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
                 'receipt_footer' => $settings['receipt_footer'] ?? 'Please come again',
-                'customer_name'  => $order->customer_name ?? 'Walk-in Customer',
-                'cashier_name'   => optional($order->user)->name ?? '—',
-                'room_number'    => $order->room_number ?? null,
+                'customer_name' => $order->customer_name ?? 'Walk-in Customer',
+                'cashier_name' => optional($order->user)->name ?? '—',
+                'room_number' => $order->room_number ?? null,
                 'payment_method' => optional($order->paymentMethod)->name ?? 'Cash',
-                'cash_received'  => $order->cash_received !== null ? (float) $order->cash_received : null,
-                'change_due'     => $order->change_due !== null ? (float) $order->change_due : null,
-                'subtotal'       => (float) $order->subtotal,
+                'cash_received' => $order->cash_received !== null ? (float) $order->cash_received : null,
+                'change_due' => $order->change_due !== null ? (float) $order->change_due : null,
+                'subtotal' => (float) $order->subtotal,
                 'discount_amount' => (float) ($order->discount_amount ?? 0),
                 'service_charge_amount' => (float) ($order->service_charge_amount ?? 0),
                 'service_charge_rate' => (int) ($settings['service_charge'] ?? 10),
-                'tax_rate'       => (int) ($settings['tax_rate'] ?? 12),
-                'items'          => $receiptItems,
-                'show_tax'       => (bool) ($settings['show_tax'] ?? true),
+                'tax_rate' => (int) ($settings['tax_rate'] ?? 12),
+                'items' => $receiptItems,
+                'show_tax' => (bool) ($settings['show_tax'] ?? true),
                 'show_service_charge' => (bool) ($settings['show_service_charge'] ?? true),
-            ]
+            ],
         ]);
     }
 
@@ -1814,7 +1875,7 @@ class PosController extends Controller
         $saleItems = SaleItem::with([
             'item.ingredients',
             'item.category',
-            'kitchenItem.ingredients'
+            'kitchenItem.ingredients',
         ])->where('sale_id', $sale->id)->get();
         $poolIdsByCode = InventoryPool::pluck('id', 'code')->map(fn ($id) => (int) $id)->all();
         $defaultPoolId = (int) ($poolIdsByCode[InventoryPool::RESTO] ?? 1);
@@ -1824,13 +1885,14 @@ class PosController extends Controller
 
         foreach ($saleItems as $saleItem) {
             $item = $saleItem->item ?? $saleItem->kitchenItem;
-            if (!$item) {
+            if (! $item) {
                 continue;
             }
 
             // Skip if item has no recipe
-            if (!$item->ingredients || $item->ingredients->isEmpty()) {
+            if (! $item->ingredients || $item->ingredients->isEmpty()) {
                 Log::warning("Item {$item->name} has no recipe defined");
+
                 continue;
             }
 
@@ -1857,9 +1919,9 @@ class PosController extends Controller
                     continue;
                 }
 
-                $key = $ingredient->id . ':' . $poolId;
+                $key = $ingredient->id.':'.$poolId;
 
-                if (!isset($requirements[$key])) {
+                if (! isset($requirements[$key])) {
                     $requirements[$key] = [
                         'ingredient' => $ingredient,
                         'quantity' => 0.0,
@@ -1897,6 +1959,7 @@ class PosController extends Controller
                     'unit' => $ingredient->unit,
                     'pool_code' => $poolCode,
                 ];
+
                 continue;
             }
 
@@ -1911,7 +1974,7 @@ class PosController extends Controller
             ];
         }
 
-        if (!empty($insufficientStock)) {
+        if (! empty($insufficientStock)) {
             $message = "Insufficient ingredients:\n";
             foreach ($insufficientStock as $issue) {
                 $message .= "- Need {$issue['required']} {$issue['unit']} of {$issue['ingredient']} in {$issue['pool_code']} pool (only {$issue['available']} available)\n";
@@ -1945,7 +2008,7 @@ class PosController extends Controller
                 'deducted' => $data['quantity'],
                 'new_quantity' => $stock->quantity,
                 'pool_code' => $data['pool_code'],
-                'sale_id' => $sale->id
+                'sale_id' => $sale->id,
             ]);
         }
 
@@ -1961,7 +2024,6 @@ class PosController extends Controller
             ->where('reference_id', $sale->id)
             ->where('reason', 'order_restock')
             ->exists();
-        
 
         // Guard against double-restock on repeated cancellation calls
         $alreadyRestocked = InventoryTransaction::where('reference_type', 'sale')
@@ -1971,6 +2033,7 @@ class PosController extends Controller
 
         if ($alreadyRestocked) {
             Log::info('Restock skipped — order already restocked', ['sale_id' => $sale->id]);
+
             return;
         }
 
@@ -1983,6 +2046,7 @@ class PosController extends Controller
 
         if ($deductionTransactions->isEmpty()) {
             $this->restockFromSaleRecipeFallback($sale, $reason);
+
             return;
         }
 
@@ -1997,7 +2061,7 @@ class PosController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if (!$stock) {
+            if (! $stock) {
                 $stock = IngredientStock::create([
                     'ingredient_id' => $tx->ingredient_id,
                     'inventory_pool_id' => $tx->inventory_pool_id,
@@ -2035,7 +2099,7 @@ class PosController extends Controller
         $saleItems = SaleItem::with([
             'item.ingredients',
             'item.category',
-            'kitchenItem.ingredients'
+            'kitchenItem.ingredients',
         ])->where('sale_id', $sale->id)->get();
         $poolIdsByCode = InventoryPool::pluck('id', 'code')->map(fn ($id) => (int) $id)->all();
         $defaultPoolId = (int) ($poolIdsByCode[InventoryPool::RESTO] ?? 1);
@@ -2043,7 +2107,7 @@ class PosController extends Controller
 
         foreach ($saleItems as $saleItem) {
             $item = $saleItem->item ?? $saleItem->kitchenItem;
-            if (!$item || !$item->ingredients || $item->ingredients->isEmpty()) {
+            if (! $item || ! $item->ingredients || $item->ingredients->isEmpty()) {
                 continue;
             }
 
@@ -2070,8 +2134,8 @@ class PosController extends Controller
                     continue;
                 }
 
-                $key = $ingredient->id . ':' . $poolId;
-                if (!isset($restocks[$key])) {
+                $key = $ingredient->id.':'.$poolId;
+                if (! isset($restocks[$key])) {
                     $restocks[$key] = [
                         'ingredient_id' => (int) $ingredient->id,
                         'inventory_pool_id' => $poolId,
@@ -2089,7 +2153,7 @@ class PosController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if (!$stock) {
+            if (! $stock) {
                 $stock = IngredientStock::create([
                     'ingredient_id' => $row['ingredient_id'],
                     'inventory_pool_id' => $row['inventory_pool_id'],
@@ -2156,6 +2220,7 @@ class PosController extends Controller
     private function resolvePivotUnit($ingredient): string
     {
         $pivotUnit = trim((string) ($ingredient->pivot->unit ?? ''));
+
         return $pivotUnit !== '' ? $pivotUnit : trim((string) ($ingredient->unit ?? ''));
     }
 
@@ -2219,7 +2284,7 @@ class PosController extends Controller
     public function openCashSession(Request $request)
     {
         $request->validate([
-            'opening_float' => 'required|numeric|min:0'
+            'opening_float' => 'required|numeric|min:0',
         ]);
 
         try {
@@ -2231,7 +2296,7 @@ class PosController extends Controller
             if ($existingSession) {
                 return response()->json([
                     'success' => false,
-                    'error' => 'You already have an open cash session. Please close it first.'
+                    'error' => 'You already have an open cash session. Please close it first.',
                 ], 400);
             }
 
@@ -2251,14 +2316,15 @@ class PosController extends Controller
                     'opening_float' => $session->opening_float,
                     'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
                     'status' => $session->status,
-                ]
+                ],
             ]);
 
         } catch (\Exception $e) {
-            Log::error('Error opening cash session: ' . $e->getMessage());
+            Log::error('Error opening cash session: '.$e->getMessage());
+
             return response()->json([
                 'success' => false,
-                'error' => 'Failed to open cash session. Please try again.'
+                'error' => 'Failed to open cash session. Please try again.',
             ], 500);
         }
     }
@@ -2269,7 +2335,7 @@ class PosController extends Controller
     public function closeCashSession(Request $request)
     {
         $request->validate([
-            'closing_cash' => 'required|numeric|min:0'
+            'closing_cash' => 'required|numeric|min:0',
         ]);
 
         try {
@@ -2278,10 +2344,10 @@ class PosController extends Controller
                 ->where('status', 'open')
                 ->first();
 
-            if (!$session) {
+            if (! $session) {
                 return response()->json([
                     'success' => false,
-                    'error' => 'No open cash session found.'
+                    'error' => 'No open cash session found.',
                 ], 404);
             }
 
@@ -2295,7 +2361,7 @@ class PosController extends Controller
             $cashSales = Sale::where('user_id', Auth::id())
                 ->where('created_at', '>=', $session->opened_at)
                 ->where('status', 'completed')
-                ->whereHas('paymentMethod', function($q) {
+                ->whereHas('paymentMethod', function ($q) {
                     $q->where('name', 'Cash');
                 })
                 ->sum('total_amount');
@@ -2325,14 +2391,15 @@ class PosController extends Controller
                     'variance' => $variance,
                     'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
                     'closed_at' => $session->closed_at->format('Y-m-d H:i:s'),
-                ]
+                ],
             ]);
 
         } catch (\Exception $e) {
-            Log::error('Error closing cash session: ' . $e->getMessage());
+            Log::error('Error closing cash session: '.$e->getMessage());
+
             return response()->json([
                 'success' => false,
-                'error' => 'Failed to close cash session. Please try again.'
+                'error' => 'Failed to close cash session. Please try again.',
             ], 500);
         }
     }
@@ -2346,10 +2413,10 @@ class PosController extends Controller
             ->where('status', 'open')
             ->first();
 
-        if (!$session) {
+        if (! $session) {
             return response()->json([
                 'success' => true,
-                'session' => null
+                'session' => null,
             ]);
         }
 
@@ -2360,7 +2427,7 @@ class PosController extends Controller
                 'opening_float' => $session->opening_float,
                 'opened_at' => $session->opened_at->format('Y-m-d H:i:s'),
                 'status' => $session->status,
-            ]
+            ],
         ]);
     }
 
@@ -2378,6 +2445,7 @@ class PosController extends Controller
             try {
                 return DB::transaction(function () use ($attributes) {
                     $txnData = $this->buildDailyTxnData();
+
                     return Sale::create(array_merge($attributes, $txnData));
                 });
             } catch (QueryException $e) {
@@ -2388,7 +2456,7 @@ class PosController extends Controller
                     || str_contains($message, 'sales_txn_date_sequence_unique')
                     || (string) $e->getCode() === '23000';
 
-                if (!$isUniqueConstraint || $attempt >= $maxAttempts) {
+                if (! $isUniqueConstraint || $attempt >= $maxAttempts) {
                     throw $e;
                 }
 

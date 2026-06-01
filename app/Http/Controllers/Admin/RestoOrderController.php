@@ -2,13 +2,14 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Events\RestoOrderStatusChanged;
 use App\Http\Controllers\Controller;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Inertia\Inertia;
 
 /**
  * Controller for Resto (Clean Kitchen) Order Monitor
@@ -23,7 +24,7 @@ class RestoOrderController extends Controller
     {
         $dateFilter = $request->get('date', now()->format('Y-m-d'));
         $lastCheck = $request->session()->get('last_resto_check', now()->subMinutes(5)->timestamp);
-        
+
         // Get orders with ONLY resto items (non-kitchen items)
         $orders = $this->restoSalesQuery()
             ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
@@ -31,26 +32,26 @@ class RestoOrderController extends Controller
             ->whereDate('created_at', $dateFilter)
             ->orderBy('created_at', 'asc')
             ->get()
-            ->map(function($order) {
+            ->map(function ($order) {
                 // Get only resto items (non-kitchen)
                 $restoItems = [];
                 foreach ($order->saleItems as $item) {
-                    if (!$this->isKitchenSaleItem($item)) {
+                    if (! $this->isKitchenSaleItem($item)) {
                         $restoItems[] = [
-                            'id'            => $item->id,
-                            'name'          => $item->item_name,
-                            'quantity'      => $item->quantity,
-                            'status'        => $item->status ?? 'pending',
-                            'notes'         => \App\Models\SaleItem::cleanNotes($item->special_instructions),
-                            'size'          => \App\Models\SaleItem::extractSize($item->special_instructions),
-                            'temperature'   => \App\Models\SaleItem::extractTemperature($item->special_instructions),
+                            'id' => $item->id,
+                            'name' => $item->item_name,
+                            'quantity' => $item->quantity,
+                            'status' => $item->status ?? 'pending',
+                            'notes' => \App\Models\SaleItem::cleanNotes($item->special_instructions),
+                            'size' => \App\Models\SaleItem::extractSize($item->special_instructions),
+                            'temperature' => \App\Models\SaleItem::extractTemperature($item->special_instructions),
                             'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
                         ];
                     }
                 }
 
-                $itemsList = collect($restoItems)->map(function($item) {
-                    return $item['quantity'] . 'x ' . $item['name'];
+                $itemsList = collect($restoItems)->map(function ($item) {
+                    return $item['quantity'].'x '.$item['name'];
                 })->implode(', ');
 
                 $isHotel = $order->paymentMethod && $order->paymentMethod->name === 'Hotel';
@@ -78,7 +79,7 @@ class RestoOrderController extends Controller
                     'notes' => $order->notes,
                 ];
             })
-            ->filter(function($order) {
+            ->filter(function ($order) {
                 return $order['item_count'] > 0;
             })
             ->values();
@@ -88,7 +89,7 @@ class RestoOrderController extends Controller
             ->where('status', 'pending')
             ->where('created_at', '>', date('Y-m-d H:i:s', $lastCheck))
             ->count();
-        
+
         $request->session()->put('last_resto_check', now()->timestamp);
 
         // Broadcast update
@@ -121,65 +122,65 @@ class RestoOrderController extends Controller
      * Check for new resto orders (polling endpoint)
      */
     public function checkNewOrders(Request $request)
-{
-    $since = $request->get('since', now()->subMinutes(5)->timestamp);
-    $sinceDateTime = date('Y-m-d H:i:s', $since);
-    $dateFilter = $request->get('date', now()->format('Y-m-d'));
-    
-    // Get all resto orders for the date
-    $allOrders = $this->restoSalesQuery()
-        ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
-        ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
-        ->whereDate('created_at', $dateFilter)
-        ->orderBy('created_at', 'asc')
-        ->get()
-        ->map(function($order) {
-            $restoItems = [];
-            foreach ($order->saleItems as $item) {
-                if (!$this->isKitchenSaleItem($item)) {
-                    $restoItems[] = [
-                        'id'            => $item->id,
-                        'name'          => $item->item_name,
-                        'quantity'      => $item->quantity,
-                        'status'        => $item->status ?? 'pending',
-                        'notes'         => \App\Models\SaleItem::cleanNotes($item->special_instructions),
-                        'size'          => \App\Models\SaleItem::extractSize($item->special_instructions),
-                        'temperature'   => \App\Models\SaleItem::extractTemperature($item->special_instructions),
-                        'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
-                    ];
+    {
+        $since = $request->get('since', now()->subMinutes(5)->timestamp);
+        $sinceDateTime = date('Y-m-d H:i:s', $since);
+        $dateFilter = $request->get('date', now()->format('Y-m-d'));
+
+        // Get all resto orders for the date
+        $allOrders = $this->restoSalesQuery()
+            ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
+            ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
+            ->whereDate('created_at', $dateFilter)
+            ->orderBy('created_at', 'asc')
+            ->get()
+            ->map(function ($order) {
+                $restoItems = [];
+                foreach ($order->saleItems as $item) {
+                    if (! $this->isKitchenSaleItem($item)) {
+                        $restoItems[] = [
+                            'id' => $item->id,
+                            'name' => $item->item_name,
+                            'quantity' => $item->quantity,
+                            'status' => $item->status ?? 'pending',
+                            'notes' => \App\Models\SaleItem::cleanNotes($item->special_instructions),
+                            'size' => \App\Models\SaleItem::extractSize($item->special_instructions),
+                            'temperature' => \App\Models\SaleItem::extractTemperature($item->special_instructions),
+                            'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
+                        ];
+                    }
                 }
-            }
-            
-            $isHotel = $order->paymentMethod && $order->paymentMethod->name === 'Hotel';
-            $customerName = $order->customer_name ?? 'Walk-in Customer';
-            
-            return [
-                'id' => $order->id,
-                'order_number' => $order->order_number,
-                'txn_number' => $order->txn_number,
-                'order_type' => $order->order_type ?? 'takeout',
-                'customer_name' => $customerName,
-                'is_hotel' => $isHotel,
-                'payment_method_name' => $order->paymentMethod ? $order->paymentMethod->name : null,
-                'room_number' => $order->room_number ?? null,
-                'created_at' => $order->created_at->toIso8601String(),
-                'created_at_raw' => $order->created_at->timestamp,
-                'status' => $order->status,
-                'items' => $restoItems,
-                'item_count' => count($restoItems),
-            ];
-        })
-        ->filter(function($order) {
-            return $order['item_count'] > 0;
-        })
-        ->values();
-    
-    return response()->json([
-        'success' => true,
-        'orders' => $allOrders,
-        'timestamp' => now()->timestamp,
-    ]);
-}
+
+                $isHotel = $order->paymentMethod && $order->paymentMethod->name === 'Hotel';
+                $customerName = $order->customer_name ?? 'Walk-in Customer';
+
+                return [
+                    'id' => $order->id,
+                    'order_number' => $order->order_number,
+                    'txn_number' => $order->txn_number,
+                    'order_type' => $order->order_type ?? 'takeout',
+                    'customer_name' => $customerName,
+                    'is_hotel' => $isHotel,
+                    'payment_method_name' => $order->paymentMethod ? $order->paymentMethod->name : null,
+                    'room_number' => $order->room_number ?? null,
+                    'created_at' => $order->created_at->toIso8601String(),
+                    'created_at_raw' => $order->created_at->timestamp,
+                    'status' => $order->status,
+                    'items' => $restoItems,
+                    'item_count' => count($restoItems),
+                ];
+            })
+            ->filter(function ($order) {
+                return $order['item_count'] > 0;
+            })
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'orders' => $allOrders,
+            'timestamp' => now()->timestamp,
+        ]);
+    }
 
     /**
      * Mark resto order as preparing
@@ -191,7 +192,7 @@ class RestoOrderController extends Controller
         try {
             // Update only resto items (non-kitchen items)
             foreach ($order->saleItems as $item) {
-                if (!$this->isKitchenSaleItem($item)) {
+                if (! $this->isKitchenSaleItem($item)) {
                     $item->update([
                         'status' => 'preparing',
                     ]);
@@ -200,21 +201,24 @@ class RestoOrderController extends Controller
 
             DB::commit();
 
+            $order->load(['saleItems', 'paymentMethod']);
+            event(new RestoOrderStatusChanged($order, 'preparing'));
             $this->broadcastMenuUpdate();
 
             Log::info("Resto started preparing order #{$order->id}");
 
             return response()->json([
                 'success' => true,
-                'message' => "Order #{$order->id} started preparing"
+                'message' => "Order #{$order->id} started preparing",
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            Log::error('Resto start preparing failed: ' . $e->getMessage());
+            Log::error('Resto start preparing failed: '.$e->getMessage());
+
             return response()->json([
                 'success' => false,
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -229,7 +233,7 @@ class RestoOrderController extends Controller
         try {
             // Update only resto items (non-kitchen items)
             foreach ($order->saleItems as $item) {
-                if (!$this->isKitchenSaleItem($item)) {
+                if (! $this->isKitchenSaleItem($item)) {
                     $item->update([
                         'status' => 'ready',
                     ]);
@@ -238,21 +242,24 @@ class RestoOrderController extends Controller
 
             DB::commit();
 
+            $order->load(['saleItems', 'paymentMethod']);
+            event(new RestoOrderStatusChanged($order, 'ready'));
             $this->broadcastMenuUpdate();
 
             Log::info("Resto marked order #{$order->id} as READY");
 
             return response()->json([
                 'success' => true,
-                'message' => "Order #{$order->id} is ready"
+                'message' => "Order #{$order->id} is ready",
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            Log::error('Resto mark ready failed: ' . $e->getMessage());
+            Log::error('Resto mark ready failed: '.$e->getMessage());
+
             return response()->json([
                 'success' => false,
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -275,21 +282,24 @@ class RestoOrderController extends Controller
 
             DB::commit();
 
+            $order->load(['saleItems', 'paymentMethod']);
+            event(new RestoOrderStatusChanged($order, 'completed'));
             $this->broadcastMenuUpdate();
 
             Log::info("Resto order #{$order->id} completed");
 
             return response()->json([
                 'success' => true,
-                'message' => "Order #{$order->id} completed"
+                'message' => "Order #{$order->id} completed",
             ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
-            Log::error('Resto complete failed: ' . $e->getMessage());
+            Log::error('Resto complete failed: '.$e->getMessage());
+
             return response()->json([
-                'success' => false, 
-                'error' => $e->getMessage()
+                'success' => false,
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -300,25 +310,25 @@ class RestoOrderController extends Controller
     public function filterByDate(Request $request)
     {
         $date = $request->get('date', now()->format('Y-m-d'));
-        
+
         $orders = $this->restoSalesQuery()
             ->with(['saleItems.item.category', 'saleItems.kitchenItem.category', 'customer', 'paymentMethod'])
             ->whereIn('status', ['pending', 'preparing', 'ready', 'completed'])
             ->whereDate('created_at', $date)
             ->orderBy('created_at', 'asc')
             ->get()
-            ->map(function($order) {
+            ->map(function ($order) {
                 $restoItems = [];
                 foreach ($order->saleItems as $item) {
-                    if (!$this->isKitchenSaleItem($item)) {
+                    if (! $this->isKitchenSaleItem($item)) {
                         $restoItems[] = [
-                            'id'            => $item->id,
-                            'name'          => $item->item_name,
-                            'quantity'      => $item->quantity,
-                            'status'        => $item->status ?? 'pending',
-                            'notes'         => \App\Models\SaleItem::cleanNotes($item->special_instructions),
-                            'size'          => \App\Models\SaleItem::extractSize($item->special_instructions),
-                            'temperature'   => \App\Models\SaleItem::extractTemperature($item->special_instructions),
+                            'id' => $item->id,
+                            'name' => $item->item_name,
+                            'quantity' => $item->quantity,
+                            'status' => $item->status ?? 'pending',
+                            'notes' => \App\Models\SaleItem::cleanNotes($item->special_instructions),
+                            'size' => \App\Models\SaleItem::extractSize($item->special_instructions),
+                            'temperature' => \App\Models\SaleItem::extractTemperature($item->special_instructions),
                             'variant_label' => \App\Models\SaleItem::extractVariantLabel($item->special_instructions),
                         ];
                     }
@@ -342,7 +352,7 @@ class RestoOrderController extends Controller
                     'item_count' => count($restoItems),
                 ];
             })
-            ->filter(function($order) {
+            ->filter(function ($order) {
                 return $order['item_count'] > 0;
             })
             ->values();
@@ -350,7 +360,7 @@ class RestoOrderController extends Controller
         return response()->json([
             'success' => true,
             'orders' => $orders,
-            'date' => $date
+            'date' => $date,
         ]);
     }
 
@@ -363,7 +373,7 @@ class RestoOrderController extends Controller
             cache()->put('menu_last_updated', now()->timestamp, 60);
             Log::info('Resto menu update broadcasted', ['timestamp' => now()->timestamp]);
         } catch (\Exception $e) {
-            Log::error('Failed to broadcast resto menu update: ' . $e->getMessage());
+            Log::error('Failed to broadcast resto menu update: '.$e->getMessage());
         }
     }
 
@@ -398,7 +408,7 @@ class RestoOrderController extends Controller
      */
     private function isKitchenSaleItem(SaleItem $saleItem): bool
     {
-        if (!is_null($saleItem->kitchen_item_id) || !is_null($saleItem->kitchen_status)) {
+        if (! is_null($saleItem->kitchen_item_id) || ! is_null($saleItem->kitchen_status)) {
             return true;
         }
         if ((string) optional($saleItem->item)->menu_visibility === 'kitchen') {

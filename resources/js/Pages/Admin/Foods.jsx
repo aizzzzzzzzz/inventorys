@@ -59,7 +59,7 @@ export default function Foods({
     const [currentTab, setCurrentTab] = useState('items');
     const [categories, setCategories] = useState(initialCategories);
     const [items, setItems] = useState(initialItems);
-    const [categoryTypeTab, setCategoryTypeTab] = useState('all'); // 'all', 'resto', 'kitchen'
+    const [categoryTypeTab, setCategoryTypeTab] = useState('all');
     const [showAddSubcategoryModal, setShowAddSubcategoryModal] = useState(false);
     const [showEditSubcategoryModal, setShowEditSubcategoryModal] = useState(false);
     const [newSubcategory, setNewSubcategory] = useState({ 
@@ -144,11 +144,9 @@ export default function Foods({
     
     const [deleteTarget, setDeleteTarget] = useState({ type: '', id: '', name: '' });
     
-    // Notification state
     const [notification, setNotification] = useState({ show: false, message: '', type: 'success' });
     const notificationTimeoutRef = useRef(null);
     
-    // Loading states
     const [loading, setLoading] = useState({ type: '', id: '' });
     const [refreshing, setRefreshing] = useState(false);
     
@@ -165,18 +163,18 @@ export default function Foods({
     // FoodItemForm state
     const [showItemForm, setShowItemForm] = useState(false);
     const [selectedItem, setSelectedItem] = useState(null);
-    const [ingredients, setIngredients] = useState([]);
+    const [ingredientsList, setIngredientsList] = useState([]);
+    const [isFetchingIngredients, setIsFetchingIngredients] = useState(false);
 
     // Image file input refs
     const addImageInputRef = useRef(null);
     const editImageInputRef = useRef(null);
     
     // Filtered and sorted items
-    // Role-based category and item filters
     const roleFilteredCategories = categories.filter(cat => {
         if (isKitchenRole) return cat.is_kitchen_category;
         if (isRestoRole) return !cat.is_kitchen_category;
-        return true; // admin/manager sees all
+        return true;
     });
     const categoryById = roleFilteredCategories.reduce((acc, cat) => {
         acc[cat.id] = cat;
@@ -184,9 +182,9 @@ export default function Foods({
     }, {});
 
     const roleFilteredItems = items.filter(item => {
-        if (isKitchenRole) return item.menu_visibility === 'kitchen';
-        if (isRestoRole) return item.menu_visibility === 'resto';
-        return true; // only admin sees all
+        if (isKitchenRole) return item.menu_visibility === 'kitchen' || item.menu_visibility === 'both';
+        if (isRestoRole) return item.menu_visibility === 'resto' || item.menu_visibility === 'both';
+        return true;
     });
 
     const filteredItems = roleFilteredItems.filter(item => {
@@ -245,6 +243,50 @@ export default function Foods({
     useEffect(() => {
         setCurrentPage(1);
     }, [searchTerm, filterCategory, filterCategoryType, sortBy]);
+
+    // Fetch ingredients for the FoodItemForm
+    const fetchIngredientsForForm = async () => {
+        setIsFetchingIngredients(true);
+        try {
+            const poolParam = isKitchenRole ? 'kitchen' : 'resto';
+            const response = await fetch(`/admin/inventory/ingredients?pool=${poolParam}&limit=1000`, {
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                }
+            });
+            const data = await response.json();
+            
+            if (data.success && data.ingredients) {
+                setIngredientsList(data.ingredients);
+            } else if (data.ingredients) {
+                setIngredientsList(data.ingredients);
+            } else {
+                // Fallback: try without pool param
+                const fallbackResponse = await fetch('/admin/inventory/ingredients?limit=1000', {
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    }
+                });
+                const fallbackData = await fallbackResponse.json();
+                if (fallbackData.success && fallbackData.ingredients) {
+                    setIngredientsList(fallbackData.ingredients);
+                } else if (fallbackData.ingredients) {
+                    setIngredientsList(fallbackData.ingredients);
+                }
+            }
+        } catch (error) {
+            console.error('Failed to fetch ingredients:', error);
+        } finally {
+            setIsFetchingIngredients(false);
+        }
+    };
+
+    // Fetch ingredients when component mounts
+    useEffect(() => {
+        fetchIngredientsForForm();
+    }, []);
 
     const clearItemFilters = () => {
         setSearchTerm('');
@@ -390,6 +432,9 @@ export default function Foods({
                 setItems(itemData.items || []);
             }
             
+            // Also refresh ingredients
+            await fetchIngredientsForForm();
+            
             showNotification('Data refreshed successfully');
         } catch (error) {
             showNotification('Failed to refresh data', 'error');
@@ -398,32 +443,8 @@ export default function Foods({
         }
     };
 
-    // Fetch ingredients for FoodItemForm
-    const fetchIngredients = async () => {
-        try {
-            const response = await fetch('/admin/inventory/ingredients', {
-                headers: {
-                    'Accept': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                }
-            });
-            const data = await response.json();
-            if (data.success || data.ingredients) {
-                setIngredients(data.ingredients || []);
-            }
-        } catch (error) {
-            console.error('Failed to fetch ingredients:', error);
-        }
-    };
-
-    // Load ingredients on mount
-    useEffect(() => {
-        fetchIngredients();
-    }, []);
-
     // Handle save item from FoodItemForm
     const handleSaveItem = async (formData) => {
-        // kitchen_resto role manages KitchenItems (drinks), not regular Items
         const baseUrl = isKitchenRestoRole ? '/admin/kitchen-items' : '/admin/food-items';
         const url = selectedItem
             ? `${baseUrl}/${selectedItem.id}`
@@ -461,6 +482,8 @@ export default function Foods({
                 setShowItemForm(false);
                 setSelectedItem(null);
                 showNotification(selectedItem ? 'Item updated successfully' : 'Item added successfully');
+                // Refresh ingredients list in case new ingredients were added
+                await fetchIngredientsForForm();
             } else {
                 showNotification(data.message || 'Failed to save item', 'error');
             }
@@ -574,7 +597,6 @@ export default function Foods({
     const handleAddItem = async (e) => {
         e.preventDefault();
         
-        // Validation
         if (!newItem.name.trim()) {
             showNotification('Item name is required', 'error');
             return;
@@ -862,7 +884,6 @@ export default function Foods({
                 showNotification('Item deleted successfully');
                 setShowDeleteModal(false);
             } else {
-                // Server returned a business-logic error (e.g. item has sales history)
                 showNotification(data.message || 'Failed to delete item', 'error');
                 setShowDeleteModal(false);
             }
@@ -876,7 +897,6 @@ export default function Foods({
     
     // Handle delete with validation
     const handleDelete = async () => {
-        // Validate delete target before attempting deletion
         if (!deleteTarget.id || deleteTarget.id === undefined || deleteTarget.id === null || deleteTarget.id === '') {
             showNotification('Cannot delete: Invalid item ID', 'error');
             setShowDeleteModal(false);
@@ -1026,7 +1046,6 @@ export default function Foods({
     
     // Open delete modal with validation
     const openDeleteModal = (type, id, name) => {
-        // Validate that we have a valid ID before opening the modal
         if (!id || id === undefined || id === null || id === '') {
             console.error('Cannot open delete modal: Invalid or missing ID');
             return;
@@ -1424,48 +1443,48 @@ export default function Foods({
                                                     )}
                                                 </div>
                                             </div>
-                                                <div className="flex items-center gap-2">
-                                                    <button
-                                                        onClick={() => toggleCategoryStatus(category)}
-                                                        className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                                                            category.is_active
-                                                                ? 'bg-green-100 text-green-700 hover:bg-green-200'
-                                                                : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
-                                                        }`}
-                                                        disabled={loading.type === 'category-toggle' && loading.id === category.id}
-                                                    >
-                                                        {loading.type === 'category-toggle' && loading.id === category.id ? (
-                                                            <Loader2 className="h-4 w-4 animate-spin" />
-                                                        ) : category.is_active ? 'Active' : 'Inactive'}
-                                                    </button>
-                                                    <button
-                                                        onClick={() => openEditCategoryModal(category)}
-                                                        className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                                                    >
-                                                        <Edit className="h-4 w-4" />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => openDeleteModal('category', category.id, category.name)}
-                                                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                    >
-                                                        <Trash2 className="h-4 w-4" />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => {
-                                                            setNewSubcategory({ 
-                                                                name: '', 
-                                                                description: '',
-                                                                is_kitchen_category: false,
-                                                                parent_id: category.id
-                                                            });
-                                                            setShowAddSubcategoryModal(true);
-                                                        }}
-                                                        className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
-                                                        title="Add subcategory"
-                                                    >
-                                                        <Plus className="h-4 w-4" />
-                                                    </button>
-                                                </div>
+                                            <div className="flex items-center gap-2">
+                                                <button
+                                                    onClick={() => toggleCategoryStatus(category)}
+                                                    className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                                                        category.is_active
+                                                            ? 'bg-green-100 text-green-700 hover:bg-green-200'
+                                                            : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                                                    }`}
+                                                    disabled={loading.type === 'category-toggle' && loading.id === category.id}
+                                                >
+                                                    {loading.type === 'category-toggle' && loading.id === category.id ? (
+                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                    ) : category.is_active ? 'Active' : 'Inactive'}
+                                                </button>
+                                                <button
+                                                    onClick={() => openEditCategoryModal(category)}
+                                                    className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                                                >
+                                                    <Edit className="h-4 w-4" />
+                                                </button>
+                                                <button
+                                                    onClick={() => openDeleteModal('category', category.id, category.name)}
+                                                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                >
+                                                    <Trash2 className="h-4 w-4" />
+                                                </button>
+                                                <button
+                                                    onClick={() => {
+                                                        setNewSubcategory({ 
+                                                            name: '', 
+                                                            description: '',
+                                                            is_kitchen_category: false,
+                                                            parent_id: category.id
+                                                        });
+                                                        setShowAddSubcategoryModal(true);
+                                                    }}
+                                                    className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
+                                                    title="Add subcategory"
+                                                >
+                                                    <Plus className="h-4 w-4" />
+                                                </button>
+                                            </div>
                                         </div>
                                     ))
                                 )}
@@ -2750,7 +2769,7 @@ export default function Foods({
                     categories={isKitchenRestoRole
                         ? categories.filter(c => c.is_kitchen_category)
                         : categories}
-                    ingredients={ingredients}
+                    ingredients={ingredientsList}
                     onSave={handleSaveItem}
                     onClose={() => {
                         setShowItemForm(false);
@@ -2760,4 +2779,4 @@ export default function Foods({
             )}
         </AdminLayout>
     );
-}   
+}

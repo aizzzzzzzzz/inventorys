@@ -1,5 +1,4 @@
 <?php
-// app/Http/Controllers/Admin/InventoryController.php
 
 namespace App\Http\Controllers\Admin;
 
@@ -494,6 +493,7 @@ class InventoryController extends Controller
             $minStock = array_key_exists('min_stock', $validated)
                 ? (float) $validated['min_stock']
                 : (float) ($stock->min_stock ?? 0);
+            
             $ingredientData = [
                 'name' => $validated['name'],
                 'unit' => $unit,
@@ -589,7 +589,14 @@ class InventoryController extends Controller
             }
 
             $ingredientName = $ingredient->name;
+            
+            // Detach from all items first
             $ingredient->items()->detach();
+            
+            // Delete associated stock records
+            $ingredient->stocks()->delete();
+            
+            // Delete the ingredient
             $ingredient->delete();
 
             Log::info('Ingredient deleted', [
@@ -789,10 +796,7 @@ class InventoryController extends Controller
                 'pool' => $poolCode,
             ];
         })
-        // Only include ingredients that have stock in this pool
-        ->filter(function ($ingredient) {
-            return $ingredient['quantity'] > 0 || $ingredient['min_stock'] > 0;
-        })
+        // REMOVED THE FILTER - Now shows ALL ingredients including those with zero quantity and zero min_stock
         ->values()->all();
     }
 
@@ -803,7 +807,7 @@ class InventoryController extends Controller
         )->quantity;
     }
 
-    private function convertQuantity(float $quantity, ?string $fromUnit, ?string $toUnit): ?float
+    private function convertQuantity(float $quantity, ?string $fromUnit, ?string $toUnit, ?int $piecesPerBox = null): ?float
     {
         $from = $this->normalizeUnit($fromUnit);
         $to = $this->normalizeUnit($toUnit);
@@ -826,6 +830,14 @@ class InventoryController extends Controller
 
         if ($from === 'l' && $to === 'ml') {
             return $quantity * 1000;
+        }
+
+        if ($from === 'piece' && ($to === 'box' || $to === 'pack') && $piecesPerBox && $piecesPerBox > 0) {
+            return $quantity / $piecesPerBox;
+        }
+
+        if (($from === 'box' || $from === 'pack') && $to === 'piece' && $piecesPerBox && $piecesPerBox > 0) {
+            return $quantity * $piecesPerBox;
         }
 
         return null;

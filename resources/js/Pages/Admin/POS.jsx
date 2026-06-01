@@ -908,8 +908,18 @@ export default function POS({
         setReadyOrderNotifications([]);
     };
 
-    const showSuccessOrder = (orderData) => {
+    const showSuccessOrder = (orderData, receiptData = null) => {
         setSuccessOrder(orderData);
+        
+        // After success modal closes (5 seconds), show receipt if available
+        if (receiptData) {
+            setTimeout(() => {
+                pendingReceiptRef.current = receiptData;
+                setPendingReceipt(receiptData);
+            }, 5200); // Show after success modal closes
+        }
+        
+        // Auto-clear success modal after 5 seconds
         setTimeout(() => setSuccessOrder(null), 5000);
     };
 
@@ -1315,7 +1325,7 @@ const readyKitchenOrder = async (orderId, retryAttempt = false) => {
                     roomNumber: roomNumber
                 };
                 
-                showSuccessOrder(successData);
+                showSuccessOrder(successData, response.props.flash?.receipt);
                 setOrderItems([]);
                 setCustomerInfo({ name: '', phone: '', address: '', notes: '' });
                 setHotelInfo({ guestName: '', roomNumber: '' });

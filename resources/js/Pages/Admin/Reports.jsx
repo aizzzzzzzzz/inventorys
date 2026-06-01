@@ -1,683 +1,794 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+// Reports.jsx
+import React, { useState, useEffect, useRef } from 'react';
 import { Head, router } from '@inertiajs/react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import {
-    LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
-    Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area
+    AreaChart, Area, XAxis, YAxis, CartesianGrid,
+    Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
 import {
-    Calendar, Download, TrendingUp, TrendingDown, DollarSign,
-    ShoppingBag, Package, ArrowUpRight, ArrowDownRight,
-    BarChart2, LineChart as LineChartIcon, PieChart as PieChartIcon,
-    Wallet, Percent, Database, RefreshCw,
-    User, Home, Clock, AlertCircle,
-    Coffee, Utensils, Beer, Wine, Pizza, Sandwich,
-    Hash, Building2, Heart, FileText
+    Calendar, ChevronDown, RefreshCw, Printer,
+    TrendingUp, DollarSign, ShoppingBag, Package,
+    BarChart3, AlertTriangle, ChevronLeft, ChevronRight,
 } from 'lucide-react';
-import axios from 'axios';
 
-const formatPeso = (amount) => {
-    if (amount === null || amount === undefined) return '₱0.00';
-    return `₱${parseFloat(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const formatPeso = (v) => {
+    if (v === null || v === undefined) return '₱0.00';
+    return `₱${parseFloat(v).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+};
+const formatNumber = (n) => {
+    if (n === null || n === undefined) return '0';
+    return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+const formatShortDate = (d) => {
+    if (!d) return '';
+    return new Date(d).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
+};
+const buildDateLabel = (range, from, to, startDate, endDate) => {
+    const fmt  = (d) => new Date(d).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' });
+    const fmts = (d) => new Date(d).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+    switch (range) {
+        case 'today':      return `Today — ${fmt(new Date())}`;
+        case 'yesterday':  { const y = new Date(); y.setDate(y.getDate()-1); return `Yesterday — ${fmt(y)}`; }
+        case 'this_week':  return 'This Week';
+        case 'last_week':  return 'Last Week';
+        case 'this_month': return new Date().toLocaleDateString('en-PH', { month: 'long', year: 'numeric' });
+        case 'last_month': { const lm = new Date(); lm.setMonth(lm.getMonth()-1); return lm.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' }); }
+        case 'custom':     return from && to ? `${fmts(from)} – ${fmts(to)}` : 'Custom Range';
+        default:           return startDate && endDate ? `${fmts(startDate)} – ${fmts(endDate)}` : 'All Time';
+    }
 };
 
-const formatNumber = (num) => {
-    if (num === null || num === undefined) return '0';
-    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+// ─── Icons ───────────────────────────────────────────────────────────────────
+
+const CreditCard = (p) => (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...p}>
+        <rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/>
+    </svg>
+);
+
+// ─── Tooltips ─────────────────────────────────────────────────────────────────
+
+const PesoTooltip = ({ active, payload, label }) => {
+    if (!active || !payload?.length) return null;
+    return (
+        <div className="bg-white border border-gray-200 rounded-xl shadow-xl p-3 text-xs">
+            <p className="font-semibold text-gray-700 mb-2">{label}</p>
+            {payload.map((e, i) => (
+                <div key={i} className="flex items-center gap-2 mb-1 last:mb-0">
+                    <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: e.color }} />
+                    <span className="text-gray-500">{e.name}:</span>
+                    <span className="font-semibold text-gray-800">{formatPeso(e.value)}</span>
+                </div>
+            ))}
+        </div>
+    );
+};
+const PctTooltip = ({ active, payload, label }) => {
+    if (!active || !payload?.length) return null;
+    return (
+        <div className="bg-white border border-gray-200 rounded-xl shadow-xl p-3 text-xs">
+            <p className="font-semibold text-gray-700 mb-2">{label}</p>
+            {payload.map((e, i) => (
+                <div key={i} className="flex items-center gap-2 mb-1 last:mb-0">
+                    <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: e.color }} />
+                    <span className="text-gray-500">{e.name}:</span>
+                    <span className="font-semibold text-gray-800">{e.value}%</span>
+                </div>
+            ))}
+        </div>
+    );
 };
 
-const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16'];
+// ─── Mini Calendar ────────────────────────────────────────────────────────────
 
-const getItemIcon = (itemName) => {
-    const name = itemName.toLowerCase();
-    if (name.includes('coffee')) return <Coffee className="w-4 h-4" />;
-    if (name.includes('pizza')) return <Pizza className="w-4 h-4" />;
-    if (name.includes('sandwich') || name.includes('burger')) return <Sandwich className="w-4 h-4" />;
-    if (name.includes('beer')) return <Beer className="w-4 h-4" />;
-    if (name.includes('wine')) return <Wine className="w-4 h-4" />;
-    return <Utensils className="w-4 h-4" />;
-};
+const MONTHS = ['January','February','March','April','May','June',
+                'July','August','September','October','November','December'];
+const WDAYS  = ['Su','Mo','Tu','We','Th','Fr','Sa'];
 
-export default function Reports({
-    metrics = {},
-    revenueVsCogsData = [],
-    profitMarginTrend = [],
-    topItems = [],
-    inventoryValuation = {},
-    filters = {},
-    recentTransactions = [],
-    salesRecords = [],
-    paymentMethods = [],
-    orderTypes = [],
-    stockAlerts = [],
-    expensesData = [],
-    topSellingItems = []
-}) {
-    const [transactionStats, setTransactionStats] = useState([]);
-    const [groupBy, setGroupBy] = useState('day');
-    const [loadingStats, setLoadingStats] = useState(false);
-    const [showDateDropdown, setShowDateDropdown] = useState(false);
-    const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
-    const [customDateFrom, setCustomDateFrom] = useState('');
-    const [customDateTo, setCustomDateTo] = useState('');
-    const abortControllerRef = useRef(null);
-    
-    const dateRange = {
-        start: filters?.start_date || new Date().toISOString().split('T')[0],
-        end: filters?.end_date || new Date().toISOString().split('T')[0],
+function MiniCalendar({ value, onChange, minDate, maxDate }) {
+    const today = new Date();
+    const init  = value ? new Date(value + 'T00:00:00') : today;
+    const [view, setView] = useState({ year: init.getFullYear(), month: init.getMonth() });
+
+    const selected = value ? new Date(value + 'T00:00:00') : null;
+    const min = minDate ? new Date(minDate + 'T00:00:00') : null;
+    const max = maxDate ? new Date(maxDate + 'T00:00:00') : null;
+
+    const firstDay    = new Date(view.year, view.month, 1).getDay();
+    const daysInMonth = new Date(view.year, view.month + 1, 0).getDate();
+
+    const prevMonth = () => setView(v => v.month === 0 ? { year: v.year-1, month: 11 } : { ...v, month: v.month-1 });
+    const nextMonth = () => setView(v => v.month === 11 ? { year: v.year+1, month: 0  } : { ...v, month: v.month+1 });
+
+    const pick = (day) => {
+        const d = new Date(view.year, view.month, day);
+        if (min && d < min) return;
+        if (max && d > max) return;
+        const str = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+        onChange(str);
     };
 
-    useEffect(() => {
-        if (abortControllerRef.current) {
-            abortControllerRef.current.abort();
-        }
-        fetchTransactionStats();
-        
-        return () => {
-            if (abortControllerRef.current) {
-                abortControllerRef.current.abort();
-            }
-        };
-    }, [groupBy]);
-
-    const fetchTransactionStats = async () => {
-        setLoadingStats(true);
-        abortControllerRef.current = new AbortController();
-        
-        try {
-            const response = await axios.get('/admin/reports/transaction-stats', {
-                params: {
-                    start_date: dateRange.start,
-                    end_date: dateRange.end,
-                    group_by: groupBy,
-                },
-                signal: abortControllerRef.current.signal,
-            });
-            setTransactionStats(response.data.stats || []);
-        } catch (error) {
-            if (error.name !== 'AbortError' && error.response?.status !== 500) {
-                console.error('Error fetching transaction stats:', error);
-            }
-            setTransactionStats([]);
-        } finally {
-            setLoadingStats(false);
-        }
-    };
-
-    const dateRangeOptions = [
-        { value: 'today', label: 'Today' },
-        { value: 'yesterday', label: 'Yesterday' },
-        { value: 'this_week', label: 'This Week' },
-        { value: 'last_week', label: 'Last Week' },
-        { value: 'this_month', label: 'This Month' },
-        { value: 'last_month', label: 'Last Month' },
-        { value: 'custom', label: 'Custom Range' },
-    ];
-
-    const handleDateRangeChange = (range) => {
-        setShowDateDropdown(false);
-        
-        if (range === 'custom') {
-            setShowCustomDatePicker(true);
-            return;
-        }
-
-        let start = new Date();
-        let end = new Date();
-
-        switch (range) {
-            case 'today': break;
-            case 'yesterday':
-                start = new Date(); start.setDate(start.getDate() - 1);
-                end = new Date(start);
-                break;
-            case 'this_week':
-                start = new Date(); start.setDate(start.getDate() - start.getDay() + 1);
-                break;
-            case 'last_week':
-                start = new Date(); start.setDate(start.getDate() - start.getDay() - 6);
-                end = new Date(); end.setDate(end.getDate() - end.getDay());
-                break;
-            case 'this_month':
-                start = new Date(start.getFullYear(), start.getMonth(), 1);
-                break;
-            case 'last_month':
-                start = new Date(start.getFullYear(), start.getMonth() - 1, 1);
-                end = new Date(start.getFullYear(), start.getMonth(), 0);
-                break;
-        }
-
-        router.get('/admin/reports', {
-            start_date: start.toISOString().split('T')[0],
-            end_date: end.toISOString().split('T')[0],
-        }, { preserveState: true });
-    };
-
-    const applyCustomDateRange = () => {
-        if (customDateFrom && customDateTo) {
-            setShowCustomDatePicker(false);
-            router.get('/admin/reports', {
-                start_date: customDateFrom,
-                end_date: customDateTo,
-            }, { preserveState: true });
-        }
-    };
-
-    const revenueCompositionData = useMemo(() => {
-        const cogs = parseFloat(metrics?.total_cogs || 0);
-        const profit = parseFloat(metrics?.gross_profit || 0);
-        return [
-            { name: 'COGS', value: cogs },
-            { name: 'Profit', value: profit }
-        ].filter(item => item.value > 0);
-    }, [metrics]);
-
-    const topItemsChartData = useMemo(() => {
-        return (topItems || []).slice(0, 8).map(item => ({
-            name: item.item_name?.length > 15 ? item.item_name.substring(0, 15) + '...' : item.item_name,
-            fullName: item.item_name,
-            profit: parseFloat(item.gross_profit || 0),
-            revenue: parseFloat(item.total_revenue || 0),
-            margin: parseFloat(item.profit_margin || 0)
-        }));
-    }, [topItems]);
-
-    const topSellingItemsChartData = useMemo(() => {
-        return (topSellingItems || []).slice(0, 5).map(item => ({
-            name: item.name?.length > 20 ? item.name.substring(0, 20) + '...' : item.name,
-            revenue: parseFloat(item.total_revenue) || 0,
-            quantity: parseInt(item.total_quantity) || 0,
-        }));
-    }, [topSellingItems]);
+    const cells = [];
+    for (let i = 0; i < firstDay; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
     return (
-        <>
-            <Head title="Reports & Analytics" />
-            <AdminLayout>
-                <div className="p-6">
-                    {/* Header */}
-                    <div className="mb-8">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <h1 className="text-2xl font-bold text-gray-900">Reports & Analytics</h1>
-                                <p className="text-sm text-gray-500 mt-1">Business performance insights and analytics</p>
-                            </div>
+        <div className="w-64">
+            <div className="flex items-center justify-between mb-3">
+                <button onClick={prevMonth} className="p-1 hover:bg-gray-100 rounded-lg transition-colors">
+                    <ChevronLeft className="w-4 h-4 text-gray-500" />
+                </button>
+                <span className="text-sm font-semibold text-gray-800">{MONTHS[view.month]} {view.year}</span>
+                <button onClick={nextMonth} className="p-1 hover:bg-gray-100 rounded-lg transition-colors">
+                    <ChevronRight className="w-4 h-4 text-gray-500" />
+                </button>
+            </div>
+            <div className="grid grid-cols-7 gap-0.5 mb-1">
+                {WDAYS.map(d => <div key={d} className="text-center text-xs font-medium text-gray-400 py-1">{d}</div>)}
+            </div>
+            <div className="grid grid-cols-7 gap-0.5">
+                {cells.map((day, i) => {
+                    if (!day) return <div key={i} />;
+                    const d = new Date(view.year, view.month, day);
+                    const isSel = selected && d.getFullYear()===selected.getFullYear() && d.getMonth()===selected.getMonth() && d.getDate()===selected.getDate();
+                    const isTod = d.toDateString() === today.toDateString();
+                    const dis   = (min && d < min) || (max && d > max);
+                    return (
+                        <button key={i} onClick={() => pick(day)} disabled={dis}
+                            className={`text-center text-xs py-1.5 rounded-lg transition-colors font-medium
+                                ${isSel ? 'bg-blue-600 text-white' : ''}
+                                ${isTod && !isSel ? 'border border-blue-300 text-blue-600' : ''}
+                                ${!isSel && !isTod && !dis ? 'hover:bg-gray-100 text-gray-700' : ''}
+                                ${dis ? 'text-gray-300 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            {day}
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
 
-                            <div className="flex items-center gap-3">
-                                {/* Group By Toggle */}
-                                <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-300 p-1">
-                                    <span className="text-sm text-gray-600 px-2">Group by:</span>
-                                    {['day', 'week', 'month'].map((type) => (
-                                        <button
-                                            key={type}
-                                            onClick={() => setGroupBy(type)}
-                                            className={`px-3 py-1.5 text-sm rounded-md transition-all capitalize ${
-                                                groupBy === type
-                                                    ? 'bg-white text-gray-900 shadow-sm font-medium'
-                                                    : 'text-gray-600 hover:text-gray-900'
-                                            }`}
-                                        >
-                                            {type}
-                                        </button>
-                                    ))}
-                                    <button
-                                        onClick={fetchTransactionStats}
-                                        disabled={loadingStats}
-                                        className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
-                                    >
-                                        <RefreshCw className={`w-4 h-4 ${loadingStats ? 'animate-spin' : ''}`} />
-                                    </button>
-                                </div>
+// ─── Date Range Picker ────────────────────────────────────────────────────────
 
-                                {/* Export Button */}
-                                <button
-                                    onClick={() => window.print()}
-                                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
-                                >
-                                    <Download className="w-4 h-4" />
-                                    Export PDF
+const PRESETS = [
+    { value: 'today',      label: 'Today'      },
+    { value: 'yesterday',  label: 'Yesterday'  },
+    { value: 'this_week',  label: 'This Week'  },
+    { value: 'last_week',  label: 'Last Week'  },
+    { value: 'this_month', label: 'This Month' },
+    { value: 'last_month', label: 'Last Month' },
+];
+
+function DateRangePicker({ value, customFrom, customTo, onSelect, onCustomApply }) {
+    const [open, setOpen] = useState(false);
+    const [mode, setMode] = useState('presets');
+    const [from, setFrom] = useState(customFrom || '');
+    const [to,   setTo  ] = useState(customTo   || '');
+    const ref = useRef(null);
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    useEffect(() => {
+        const h = (e) => { if (ref.current && !ref.current.contains(e.target)) { setOpen(false); setMode('presets'); } };
+        document.addEventListener('mousedown', h);
+        return () => document.removeEventListener('mousedown', h);
+    }, []);
+
+    const fmtD = (s) => s ? new Date(s+'T00:00:00').toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'}) : '—';
+    const label = value==='custom' && from && to ? `${fmtD(from)} – ${fmtD(to)}` : PRESETS.find(p=>p.value===value)?.label || 'Select Range';
+
+    const applyCustom = () => { if (from && to) { onCustomApply(from, to); setOpen(false); setMode('presets'); } };
+
+    return (
+        <div className="relative" ref={ref}>
+            <button onClick={() => { setOpen(!open); setMode('presets'); }}
+                className="flex items-center gap-2 px-3.5 py-2 bg-white border border-gray-200 rounded-xl hover:border-gray-300 transition-colors text-sm shadow-sm">
+                <Calendar className="w-4 h-4 text-gray-400 flex-shrink-0" />
+                <span className="font-medium text-gray-700 max-w-[200px] truncate">{label}</span>
+                <ChevronDown className={`w-4 h-4 text-gray-400 flex-shrink-0 transition-transform ${open?'rotate-180':''}`} />
+            </button>
+
+            {open && (
+                <div className="absolute right-0 mt-2 bg-white border border-gray-200 rounded-2xl shadow-2xl z-50 overflow-hidden" style={{minWidth:270}}>
+                    {mode === 'presets' && (
+                        <div className="p-2">
+                            <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider px-3 py-2">Quick Select</p>
+                            {PRESETS.map(p => (
+                                <button key={p.value} onClick={() => { onSelect(p.value); setOpen(false); }}
+                                    className={`w-full text-left px-3 py-2 rounded-xl text-sm transition-colors font-medium ${value===p.value?'bg-blue-50 text-blue-600':'text-gray-700 hover:bg-gray-50'}`}>
+                                    {p.label}
                                 </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Stock Alerts */}
-                    {stockAlerts && stockAlerts.length > 0 && (
-                        <div className="mb-8">
-                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-4">
-                                <div className="p-3 bg-amber-100 rounded-lg">
-                                    <AlertCircle className="w-5 h-5 text-amber-600" />
-                                </div>
-                                <div className="flex-1">
-                                    <p className="font-medium text-amber-800">
-                                        {stockAlerts.length} {stockAlerts.length === 1 ? 'item' : 'items'} low in stock
-                                    </p>
-                                    <p className="text-sm text-amber-600 mt-1">Restock soon to avoid running out</p>
-                                </div>
-                                <button 
-                                    onClick={() => router.get('/admin/inventory')}
-                                    className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 text-sm font-medium"
-                                >
-                                    View Inventory
-                                </button>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Metrics Cards */}
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-blue-50 rounded-lg">
-                                    <DollarSign className="w-5 h-5 text-blue-600" />
-                                </div>
-                                <span className="text-xs font-medium text-blue-600 bg-blue-50 px-2 py-1 rounded-full">Revenue</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.total_revenue || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">Total sales</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-red-50 rounded-lg">
-                                    <Package className="w-5 h-5 text-red-600" />
-                                </div>
-                                <span className="text-xs font-medium text-red-600 bg-red-50 px-2 py-1 rounded-full">COGS</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.total_cogs || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">{((metrics?.total_cogs / metrics?.total_revenue * 100) || 0).toFixed(1)}% of revenue</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-green-50 rounded-lg">
-                                    <TrendingUp className="w-5 h-5 text-green-600" />
-                                </div>
-                                <span className="text-xs font-medium text-green-600 bg-green-50 px-2 py-1 rounded-full">Profit</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{formatPeso(metrics?.gross_profit || 0)}</p>
-                            <p className="text-xs text-gray-500 mt-1">Gross profit</p>
-                        </div>
-
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-                            <div className="flex items-center justify-between mb-3">
-                                <div className="p-2 bg-purple-50 rounded-lg">
-                                    <Percent className="w-5 h-5 text-purple-600" />
-                                </div>
-                                <span className="text-xs font-medium text-purple-600 bg-purple-50 px-2 py-1 rounded-full">Margin</span>
-                            </div>
-                            <p className="text-2xl font-bold text-gray-900">{(metrics?.profit_margin || 0).toFixed(2)}%</p>
-                            <p className="text-xs text-gray-500 mt-1">Profit margin</p>
-                        </div>
-                    </div>
-
-                    {/* Transaction Count Table - Moved to Top */}
-                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
-                        <div className="flex items-center justify-between mb-4">
-                            <div>
-                                <h3 className="text-base font-semibold text-gray-900">Transaction Count</h3>
-                                <p className="text-gray-500 text-sm mt-0.5">
-                                    {groupBy === 'day' ? 'Today\'s transactions' : groupBy === 'week' ? 'This week\'s transactions' : 'This month\'s transactions'}
-                                </p>
-                            </div>
-                            <button
-                                onClick={fetchTransactionStats}
-                                disabled={loadingStats}
-                                className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
-                            >
-                                <RefreshCw className={`w-4 h-4 ${loadingStats ? 'animate-spin' : ''}`} />
+                            ))}
+                            <div className="border-t border-gray-100 my-2"/>
+                            <button onClick={() => setMode('from')}
+                                className={`w-full text-left px-3 py-2 rounded-xl text-sm transition-colors font-medium ${value==='custom'?'bg-blue-50 text-blue-600':'text-gray-700 hover:bg-gray-50'}`}>
+                                Custom Range
+                                {value==='custom' && from && to && <span className="block text-xs text-blue-400 font-normal mt-0.5">{fmtD(from)} – {fmtD(to)}</span>}
                             </button>
                         </div>
-
-                        {loadingStats ? (
-                            <div className="flex items-center justify-center py-12">
-                                <RefreshCw className="w-6 h-6 animate-spin text-gray-400" />
-                                <span className="ml-2 text-gray-500">Loading...</span>
-                            </div>
-                        ) : transactionStats.length === 0 ? (
-                            <div className="text-center py-12 text-gray-400">
-                                <ShoppingBag className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                <p className="text-sm">No transactions found</p>
-                            </div>
-                        ) : (
-                            <div className="overflow-x-auto">
-                                <table className="min-w-full">
-                                    <thead>
-                                        <tr className="bg-gray-50 border-b border-gray-200">
-                                            {groupBy === 'day' ? (
-                                                // Day view - Individual transactions
-                                                <>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">#</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Transaction ID</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date & Time</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Amount</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Payment</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                                                </>
-                                            ) : (
-                                                // Week/Month view - Daily summary
-                                                <>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">#</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Day</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Transactions</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Total Amount</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Avg per Transaction</th>
-                                                </>
-                                            )}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-200">
-                                        {transactionStats.map((stat, idx) => (
-                                            <tr key={idx} className="hover:bg-gray-50">
-                                                {groupBy === 'day' ? (
-                                                    // Day view - Individual transactions
-                                                    <>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                                                                {idx + 1}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="font-mono font-medium text-gray-900">{stat.txn_number || 'TXN-' + stat.id}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <div className="flex items-center gap-1">
-                                                                {stat.is_hotel && <Building2 className="w-3 h-3 text-amber-600" />}
-                                                                <span className="text-gray-900">{stat.customer_name || 'Walk-in Customer'}</span>
-                                                            </div>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <div className="flex items-center gap-1">
-                                                                <Clock className="w-3 h-3 text-gray-400" />
-                                                                <span className="text-gray-600">
-                                                                    {new Date(stat.created_at).toLocaleString('en-US', {
-                                                                        dateStyle: 'medium',
-                                                                        timeStyle: 'short'
-                                                                    })}
-                                                                </span>
-                                                            </div>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="font-bold text-gray-900">{formatPeso(stat.total_amount || 0)}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-xs font-medium">
-                                                                {stat.payment_method || 'Cash'}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">
-                                                                {stat.status || 'Completed'}
-                                                            </span>
-                                                        </td>
-                                                    </>
-                                                ) : (
-                                                    // Week/Month view - Daily summary
-                                                    <>
-                                                        <td className="px-4 py-3 text-sm">
-                                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                                                                {idx + 1}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-sm font-medium text-gray-900">{stat.display}</td>
-                                                        <td className="px-4 py-3 text-sm text-gray-500">{stat.day_of_week}</td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                                                                {stat.transaction_count}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <span className="font-bold text-gray-900">{formatPeso(stat.total_amount || 0)}</span>
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right text-sm text-gray-600">
-                                                            {formatPeso((stat.total_amount || 0) / (stat.transaction_count || 1))}
-                                                        </td>
-                                                    </>
-                                                )}
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Charts Row 1 */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-                        {/* Revenue vs COGS vs Profit */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+                    )}
+                    {(mode==='from'||mode==='to') && (
+                        <div className="p-4">
                             <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Revenue vs COGS vs Profit</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Performance breakdown over time</p>
-                                </div>
-                                <BarChart2 className="w-5 h-5 text-gray-400" />
+                                <button onClick={() => setMode('presets')} className="text-xs text-gray-400 hover:text-gray-600 flex items-center gap-1">
+                                    <ChevronLeft className="w-3.5 h-3.5"/>Back
+                                </button>
+                                <span className="text-sm font-semibold text-gray-800">{mode==='from'?'Start Date':'End Date'}</span>
+                                <div className="w-10"/>
                             </div>
-                            <div className="h-64">
-                                {revenueVsCogsData && revenueVsCogsData.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <BarChart data={revenueVsCogsData}>
-                                            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                                            <YAxis tick={{ fontSize: 12 }} tickFormatter={(value) => `₱${(value/1000).toFixed(0)}k`} />
-                                            <Tooltip formatter={(value) => formatPeso(value)} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                                            <Legend />
-                                            <Bar dataKey="revenue" fill="#3B82F6" name="Revenue" radius={[4, 4, 0, 0]} />
-                                            <Bar dataKey="cogs" fill="#EF4444" name="COGS" radius={[4, 4, 0, 0]} />
-                                            <Bar dataKey="profit" fill="#10B981" name="Profit" radius={[4, 4, 0, 0]} />
-                                        </BarChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <div className="text-center">
-                                            <BarChart2 className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                            <p className="text-sm">No data available</p>
-                                        </div>
-                                    </div>
-                                )}
+                            <div className="flex gap-2 mb-4">
+                                <button onClick={() => setMode('from')}
+                                    className={`flex-1 py-1.5 rounded-lg text-xs font-medium border transition-colors ${mode==='from'?'bg-blue-600 text-white border-blue-600':'border-gray-200 text-gray-500 hover:border-gray-300'}`}>
+                                    From: {fmtD(from)}
+                                </button>
+                                <button onClick={() => setMode('to')}
+                                    className={`flex-1 py-1.5 rounded-lg text-xs font-medium border transition-colors ${mode==='to'?'bg-blue-600 text-white border-blue-600':'border-gray-200 text-gray-500 hover:border-gray-300'}`}>
+                                    To: {fmtD(to)}
+                                </button>
                             </div>
+                            {mode==='from' && <MiniCalendar value={from} maxDate={to||todayStr} onChange={(v)=>{setFrom(v);if(!to)setMode('to');}}/>}
+                            {mode==='to'   && <MiniCalendar value={to}   minDate={from} maxDate={todayStr} onChange={setTo}/>}
+                            <button onClick={applyCustom} disabled={!from||!to}
+                                className="mt-4 w-full py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                Apply Range
+                            </button>
                         </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
 
-                        {/* Profit Margin Trend */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Profit Margin Trend</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Margin percentage over time</p>
-                                </div>
-                                <LineChartIcon className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-64">
-                                {profitMarginTrend && profitMarginTrend.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <LineChart data={profitMarginTrend}>
-                                            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                                            <YAxis unit="%" tick={{ fontSize: 12 }} />
-                                            <Tooltip formatter={(value) => `${value}%`} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                                            <Legend />
-                                            <Line type="monotone" dataKey="margin" stroke="#8B5CF6" strokeWidth={2} name="Profit Margin %" dot={{ fill: '#8B5CF6', r: 4 }} />
-                                        </LineChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <div className="text-center">
-                                            <LineChartIcon className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                            <p className="text-sm">No data available</p>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
+// ─── Print CSS ────────────────────────────────────────────────────────────────
 
-                    {/* Charts Row 2 - Pie Charts */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-                        {/* Payment Methods */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Payment Methods</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Payment distribution</p>
-                                </div>
-                                <PieChartIcon className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {paymentMethods && paymentMethods.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={paymentMethods} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="value">
-                                                {paymentMethods.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatPeso(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
+const PRINT_CSS = `
+@media print {
+    @page { size: A4 portrait; margin: 18mm 15mm; }
+    body > * { display: none !important; }
+    #rpr, #rpr * { display: revert !important; }
+    body { background:#fff !important; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+    #rpr { display:block !important; font-family:'Segoe UI',Arial,sans-serif; font-size:11px; color:#111; }
+    .pb { page-break-before:always; }
+    table { width:100%; border-collapse:collapse; margin-bottom:14px; }
+    th,td { padding:6px 10px; border-bottom:1px solid #e5e7eb; text-align:left; font-size:11px; }
+    th { font-weight:700; font-size:10px; text-transform:uppercase; color:#6b7280; background:#f9fafb; }
+    tr:last-child td { border-bottom:none; }
+    .ph { border-bottom:2px solid #1d4ed8; padding-bottom:12px; margin-bottom:20px; }
+    .pt { font-size:22px; font-weight:800; color:#1e293b; margin:0; letter-spacing:-0.5px; }
+    .pm { font-size:11px; color:#64748b; margin-top:4px; }
+    .pd { display:inline-block; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:600; margin-top:6px; }
+    .ps { font-size:13px; font-weight:700; color:#1e293b; margin:18px 0 8px; border-left:3px solid #1d4ed8; padding-left:8px; }
+    .kg { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:18px; }
+    .kc { border:1px solid #e5e7eb; border-radius:8px; padding:10px 12px; background:#f9fafb; }
+    .kl { font-size:9px; text-transform:uppercase; letter-spacing:.5px; color:#9ca3af; margin-bottom:4px; }
+    .kv { font-size:15px; font-weight:800; color:#1e293b; }
+    .ks { font-size:9px; color:#6b7280; margin-top:2px; }
+    .tc { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+    .tr { text-align:right !important; }
+    .tg { color:#059669; }
+    .tb { color:#1d4ed8; }
+    .ta { color:#d97706; }
+    .pf { margin-top:24px; padding-top:12px; border-top:1px solid #e5e7eb; font-size:10px; color:#9ca3af; display:flex; justify-content:space-between; }
+}
+`;
 
-                        {/* Order Types */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Order Types</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">Order channel distribution</p>
-                                </div>
-                                <ShoppingBag className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {orderTypes && orderTypes.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={orderTypes} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="value">
-                                                {orderTypes.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatPeso(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
+// ─── Print Region ─────────────────────────────────────────────────────────────
 
-                        {/* Top Selling Items */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h3 className="text-base font-semibold text-gray-900">Top Selling Items</h3>
-                                    <p className="text-gray-500 text-sm mt-0.5">By quantity sold</p>
-                                </div>
-                                <TrendingUp className="w-5 h-5 text-gray-400" />
-                            </div>
-                            <div className="h-48">
-                                {topSellingItemsChartData && topSellingItemsChartData.length > 0 ? (
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <PieChart>
-                                            <Pie data={topSellingItemsChartData} cx="50%" cy="50%" labelLine={false} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} outerRadius={60} fill="#8884d8" dataKey="quantity">
-                                                {topSellingItemsChartData.map((entry, index) => (
-                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                                                ))}
-                                            </Pie>
-                                            <Tooltip formatter={(value) => formatNumber(value)} />
-                                        </PieChart>
-                                    </ResponsiveContainer>
-                                ) : (
-                                    <div className="h-full flex items-center justify-center text-gray-400">
-                                        <p className="text-sm">No data</p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
+function PrintRegion({ dateLabel, generatedAt, salesData, topItems, paymentMethods, orderTypes,
+    topPerformingItems, stockAlerts, totalRevenue, totalOrders, totalItemsSold,
+    averageOrderValue, grossProfit, profitMargin, totalCOGS, costPercentage }) {
 
-                    {/* Top Selling Items Table */}
-                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-                        <div className="p-6 border-b border-gray-200 bg-gray-50">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2 bg-amber-100 rounded-lg">
-                                    <TrendingUp className="w-5 h-5 text-amber-600" />
-                                </div>
-                                <h3 className="text-lg font-semibold text-gray-900">Top Selling Items</h3>
-                            </div>
-                        </div>
-                        
-                        <div className="p-6">
-                            {topSellingItems && topSellingItems.length > 0 ? (
-                                <div className="overflow-x-auto">
-                                    <table className="w-full">
-                                        <thead>
-                                            <tr className="text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
-                                                <th className="px-4 py-3">Rank</th>
-                                                <th className="px-4 py-3">Item</th>
-                                                <th className="px-4 py-3">Category</th>
-                                                <th className="px-4 py-3 text-right">Quantity</th>
-                                                <th className="px-4 py-3 text-right">Revenue</th>
-                                                <th className="px-4 py-3 text-right">Avg. Price</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-200">
-                                            {topSellingItems.map((item, index) => (
-                                                <tr key={item.id || index} className="hover:bg-gray-50">
-                                                    <td className="px-4 py-3">
-                                                        <div className={`w-8 h-8 flex items-center justify-center rounded-full ${
-                                                            index === 0 ? 'bg-yellow-100 text-yellow-800' :
-                                                            index === 1 ? 'bg-gray-100 text-gray-800' :
-                                                            index === 2 ? 'bg-amber-100 text-amber-800' :
-                                                            'bg-blue-100 text-blue-800'
-                                                        } font-bold text-sm`}>
-                                                            #{index + 1}
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <div className="flex items-center gap-3">
-                                                            <div className="p-2 bg-gray-100 rounded-lg">
-                                                                {getItemIcon(item.name)}
-                                                            </div>
-                                                            <div>
-                                                                <p className="font-medium text-gray-900">{item.name}</p>
-                                                                <p className="text-xs text-gray-500">ID: #{item.id?.toString().padStart(4, '0')}</p>
-                                                            </div>
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-sm text-gray-600">{item.category || 'N/A'}</td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="font-medium text-gray-900">{formatNumber(item.total_quantity)}</span>
-                                                        <span className="text-xs text-gray-500 ml-1">units</span>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="font-bold text-green-600">{formatPeso(item.total_revenue)}</span>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-right">
-                                                        <span className="text-gray-700">{formatPeso(item.avg_price)}</span>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            ) : (
-                                <div className="text-center py-12 text-gray-400">
-                                    <Package className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                                    <p className="text-sm">No sales data available</p>
-                                </div>
-                            )}
-                        </div>
+    const tl = { dine_in:'Dine In', takeout:'Takeout', delivery:'Delivery' };
+    return (
+        <div id="rpr" style={{display:'none'}}>
+            <div className="ph">
+                <p className="pt">Sales &amp; Analytics Report</p>
+                <p className="pm">Generated on {generatedAt}</p>
+                <span className="pd">📅 {dateLabel}</span>
+            </div>
+
+            <p className="ps">Key Performance Indicators</p>
+            <div className="kg">
+                <div className="kc"><div className="kl">Total Revenue</div><div className="kv tb">{formatPeso(totalRevenue)}</div></div>
+                <div className="kc"><div className="kl">Gross Profit</div><div className="kv tg">{formatPeso(grossProfit)}</div><div className="ks">Margin {profitMargin}%</div></div>
+                <div className="kc"><div className="kl">Total COGS</div><div className="kv ta">{formatPeso(totalCOGS)}</div><div className="ks">{costPercentage}% of revenue</div></div>
+                <div className="kc"><div className="kl">Total Orders</div><div className="kv">{formatNumber(totalOrders)}</div><div className="ks">Avg {formatPeso(averageOrderValue)}</div></div>
+                <div className="kc"><div className="kl">Items Sold</div><div className="kv">{formatNumber(totalItemsSold)}</div></div>
+            </div>
+
+            {salesData.length > 0 && (
+                <>
+                    <p className="ps">Daily Sales Breakdown</p>
+                    <table>
+                        <thead>
+                            <tr><th>Date</th><th className="tr">Orders</th><th className="tr">Items Sold</th><th className="tr">Revenue</th></tr>
+                        </thead>
+                        <tbody>
+                            {salesData.map((d,i)=>(
+                                <tr key={i}><td>{d.date}</td><td className="tr">{d.orders}</td><td className="tr">{d.items_sold}</td><td className="tr">{formatPeso(d.revenue)}</td></tr>
+                            ))}
+                            <tr style={{fontWeight:700,background:'#eff6ff'}}>
+                                <td>TOTAL</td><td className="tr">{formatNumber(totalOrders)}</td><td className="tr">{formatNumber(totalItemsSold)}</td><td className="tr">{formatPeso(totalRevenue)}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </>
+            )}
+
+            <div className="tc">
+                <div>
+                    {topItems.length > 0 && (
+                        <>
+                            <p className="ps">Top Selling Items</p>
+                            <table>
+                                <thead><tr><th>#</th><th>Item</th><th className="tr">Qty</th><th className="tr">Revenue</th></tr></thead>
+                                <tbody>{topItems.slice(0,10).map((item,i)=>(<tr key={i}><td>{i+1}</td><td>{item.item_name}</td><td className="tr">{formatNumber(item.quantity)}</td><td className="tr">{formatPeso(item.revenue)}</td></tr>))}</tbody>
+                            </table>
+                        </>
+                    )}
+                </div>
+                <div>
+                    {paymentMethods.length > 0 && (
+                        <>
+                            <p className="ps">Payment Methods</p>
+                            <table>
+                                <thead><tr><th>Method</th><th className="tr">Orders</th><th className="tr">Total</th></tr></thead>
+                                <tbody>{paymentMethods.map((m,i)=>(<tr key={i}><td>{m.method}</td><td className="tr">{formatNumber(m.order_count)}</td><td className="tr">{formatPeso(m.total)}</td></tr>))}</tbody>
+                            </table>
+                        </>
+                    )}
+                    {orderTypes.length > 0 && (
+                        <>
+                            <p className="ps">Order Types</p>
+                            <table>
+                                <thead><tr><th>Type</th><th className="tr">Count</th><th className="tr">Total</th></tr></thead>
+                                <tbody>{orderTypes.map((t,i)=>(<tr key={i}><td>{tl[t.order_type]||t.order_type}</td><td className="tr">{formatNumber(t.count)}</td><td className="tr">{formatPeso(t.total)}</td></tr>))}</tbody>
+                            </table>
+                        </>
+                    )}
+                </div>
+            </div>
+
+            {topPerformingItems.length > 0 && (
+                <>
+                    <p className="ps pb">Top Items by Profit</p>
+                    <table>
+                        <thead><tr><th>#</th><th>Item</th><th className="tr">Units</th><th className="tr">Revenue</th><th className="tr">Gross Profit</th><th className="tr">Margin</th></tr></thead>
+                        <tbody>{topPerformingItems.map((item,i)=>(<tr key={i}><td>{i+1}</td><td>{item.item_name}</td><td className="tr">{formatNumber(item.units_sold)}</td><td className="tr">{formatPeso(item.total_revenue)}</td><td className="tr tg">{formatPeso(item.gross_profit)}</td><td className="tr">{item.profit_margin}%</td></tr>))}</tbody>
+                    </table>
+                </>
+            )}
+
+            {stockAlerts.length > 0 && (
+                <>
+                    <p className="ps">Stock Alerts</p>
+                    <table>
+                        <thead><tr><th>Ingredient</th><th className="tr">Current Qty</th><th className="tr">Min Stock</th><th>Unit</th></tr></thead>
+                        <tbody>{stockAlerts.map((item,i)=>(<tr key={i}><td>{item.name}</td><td className="tr ta">{item.quantity}</td><td className="tr">{item.min_stock}</td><td>{item.unit}</td></tr>))}</tbody>
+                    </table>
+                </>
+            )}
+
+            <div className="pf">
+                <span>Confidential — Internal Use Only</span>
+                <span>Period: {dateLabel}</span>
+                <span>Generated: {generatedAt}</span>
+            </div>
+        </div>
+    );
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function SectionCard({ title, icon: Icon, children, className='' }) {
+    return (
+        <div className={`bg-white rounded-2xl border border-gray-100 overflow-hidden ${className}`}>
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center gap-2.5">
+                <Icon className="w-4 h-4 text-gray-400"/>
+                <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
+            </div>
+            <div className="p-5">{children}</div>
+        </div>
+    );
+}
+function StatCard({ label, value, sub, icon: Icon, bg, color }) {
+    return (
+        <div className="rounded-2xl border border-gray-100 bg-white p-4">
+            <div className={`inline-flex p-2 rounded-xl mb-3 ${bg}`}>
+                <Icon className={`w-4 h-4 ${color}`}/>
+            </div>
+            <p className="text-xs uppercase tracking-wider mb-1 text-gray-400">{label}</p>
+            <p className="text-xl font-bold tracking-tight leading-tight text-gray-900">{value}</p>
+            <p className="text-xs mt-1 text-gray-400">{sub}</p>
+        </div>
+    );
+}
+function EmptyState({ icon: Icon, msg }) {
+    return (
+        <div className="text-center py-10">
+            <Icon className="w-10 h-10 text-gray-200 mx-auto mb-2"/>
+            <p className="text-sm text-gray-400">{msg}</p>
+        </div>
+    );
+}
+function SummaryRow({ label, value, valueClass='text-gray-900' }) {
+    return (
+        <div className="flex items-center justify-between text-sm py-1.5">
+            <span className="text-gray-500">{label}</span>
+            <span className={`font-semibold ${valueClass}`}>{value}</span>
+        </div>
+    );
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+
+export default function Reports({
+    auth,
+    stats            = {},
+    salesData        = [],
+    topItems         = [],
+    paymentMethods   = [],
+    orderTypes       = [],
+    metrics          = {},
+    revenueVsCogsData= [],
+    profitMarginTrend= [],
+    topPerformingItems=[],
+    inventoryValuation={},
+    recentTransactions=[],
+    salesRecords     = [],
+    stockAlerts      = [],
+    expensesData     = [],
+    filters          = {},
+}) {
+    const [dateRange,  setDateRange]  = useState(filters?.range || 'today');
+    const [customFrom, setCustomFrom] = useState(filters?.from  || '');
+    const [customTo,   setCustomTo  ] = useState(filters?.to    || '');
+    const [isLoading,  setIsLoading ] = useState(false);
+    const [chartMode,  setChartMode ] = useState('revenue');
+
+    useEffect(() => {
+        const el = document.createElement('style');
+        el.id = 'rpr-css';
+        el.textContent = PRINT_CSS;
+        if (!document.getElementById('rpr-css')) document.head.appendChild(el);
+        return () => { const e = document.getElementById('rpr-css'); if(e) e.remove(); };
+    }, []);
+
+    const nav = (params) => router.get('/admin/reports', params, {
+        preserveState: true,
+        onStart:  () => setIsLoading(true),
+        onFinish: () => setIsLoading(false),
+    });
+
+    const handlePreset  = (range)       => { setDateRange(range); nav({ range }); };
+    const handleCustom  = (from, to)    => { setDateRange('custom'); setCustomFrom(from); setCustomTo(to); nav({ range:'custom', from, to }); };
+    const handleRefresh = ()            => router.reload({ only:['stats','salesData','topItems','paymentMethods','orderTypes','metrics','revenueVsCogsData','profitMarginTrend','topPerformingItems','stockAlerts'], onStart:()=>setIsLoading(true), onFinish:()=>setIsLoading(false) });
+    const handlePrint   = ()            => window.print();
+
+    // Derived
+    const totalRevenue      = stats.totalRevenue    || 0;
+    const totalOrders       = stats.totalOrders     || 0;
+    const totalItemsSold    = stats.totalItemsSold  || 0;
+    const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+    const grossProfit       = metrics.gross_profit   || 0;
+    const profitMargin      = metrics.profit_margin  || 0;
+    const totalCOGS         = metrics.total_cogs     || 0;
+    const costPercentage    = metrics.cost_percentage|| 0;
+
+    const dateLabel   = buildDateLabel(dateRange, customFrom, customTo, filters?.start_date, filters?.end_date);
+    const generatedAt = new Date().toLocaleDateString('en-PH', { month:'long', day:'numeric', year:'numeric', hour:'2-digit', minute:'2-digit' });
+
+    const chartData  = revenueVsCogsData.map(d => ({ ...d, label: formatShortDate(d.date) }));
+    const marginData = profitMarginTrend.map(d  => ({ ...d, label: formatShortDate(d.date) }));
+
+    const typeLabels = { dine_in:'🍽️ Dine In', takeout:'🥡 Takeout', delivery:'🚚 Delivery' };
+
+    return (
+        <AdminLayout auth={auth}>
+            <Head title="Reports"/>
+
+            {/* Hidden print region */}
+            <PrintRegion {...{dateLabel,generatedAt,salesData,topItems,paymentMethods,orderTypes,
+                topPerformingItems,stockAlerts,totalRevenue,totalOrders,totalItemsSold,
+                averageOrderValue,grossProfit,profitMargin,totalCOGS,costPercentage}}/>
+
+            {/* Loading */}
+            {isLoading && (
+                <div className="fixed inset-0 bg-black/20 flex items-center justify-center z-50">
+                    <div className="bg-white p-6 rounded-xl shadow-2xl text-center">
+                        <div className="animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent mx-auto"/>
+                        <p className="text-sm text-gray-600 mt-3">Loading reports…</p>
                     </div>
                 </div>
-            </AdminLayout>
-        </>
+            )}
+
+            {/* ── Header ── */}
+            <div className="mb-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div>
+                        <h1 className="text-xl font-bold text-gray-900 tracking-tight">Reports &amp; Analytics</h1>
+                        <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 text-blue-700 border border-blue-100 rounded-full text-xs font-semibold">
+                                <Calendar className="w-3.5 h-3.5"/>{dateLabel}
+                            </span>
+                            <span className="text-xs text-gray-400">Generated {generatedAt}</span>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <DateRangePicker value={dateRange} customFrom={customFrom} customTo={customTo} onSelect={handlePreset} onCustomApply={handleCustom}/>
+                        <button onClick={handleRefresh} className="p-2 bg-white border border-gray-200 rounded-xl hover:border-gray-300 transition-colors shadow-sm" title="Refresh">
+                            <RefreshCw className="w-4 h-4 text-gray-500"/>
+                        </button>
+                        <button onClick={handlePrint} className="flex items-center gap-2 px-4 py-2 bg-gray-900 text-white rounded-xl hover:bg-gray-800 transition-colors text-sm font-medium shadow-sm">
+                            <Printer className="w-4 h-4"/> Print / Export
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {/* ── KPI Cards ── */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-5">
+                <StatCard label="Total Revenue"  value={formatPeso(totalRevenue)}        sub={dateLabel}                          icon={DollarSign} bg="bg-blue-50"    color="text-blue-600"/>
+                <StatCard label="Gross Profit"   value={formatPeso(grossProfit)}          sub={`Margin ${profitMargin}%`}          icon={TrendingUp} bg="bg-emerald-50" color="text-emerald-600"/>
+                <StatCard label="Total COGS"     value={formatPeso(totalCOGS)}            sub={`${costPercentage}% of revenue`}    icon={Package}    bg="bg-amber-50"   color="text-amber-600" />
+                <StatCard label="Total Orders"   value={formatNumber(totalOrders)}        sub={`Avg ${formatPeso(averageOrderValue)}`} icon={ShoppingBag} bg="bg-purple-50" color="text-purple-600"/>
+                <StatCard label="Items Sold"     value={formatNumber(totalItemsSold)}     sub={dateLabel}                          icon={Package}    bg="bg-rose-50"    color="text-rose-600"  />
+            </div>
+
+            {/* ── Charts + Summary ── */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
+                <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 overflow-hidden">
+                    <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                        <div>
+                            <h3 className="text-sm font-semibold text-gray-900">
+                                {chartMode==='revenue' ? 'Revenue vs COGS vs Profit' : 'Profit Margin Trend'}
+                            </h3>
+                            <p className="text-xs text-gray-400 mt-0.5">{dateLabel}</p>
+                        </div>
+                        <div className="flex gap-1 bg-gray-100 p-1 rounded-lg">
+                            {[['revenue','Revenue'],['margin','Margin %']].map(([v,l])=>(
+                                <button key={v} onClick={()=>setChartMode(v)}
+                                    className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${chartMode===v?'bg-white shadow-sm text-blue-600':'text-gray-500 hover:text-gray-700'}`}>
+                                    {l}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="p-5">
+                        {chartMode==='revenue' && chartData.length>0 ? (
+                            <ResponsiveContainer width="100%" height={260}>
+                                <AreaChart data={chartData} margin={{top:4,right:4,bottom:0,left:0}}>
+                                    <defs>
+                                        {[['rv','#3b82f6'],['cg','#f59e0b'],['pf','#10b981']].map(([id,c])=>(
+                                            <linearGradient key={id} id={`g${id}`} x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%"  stopColor={c} stopOpacity={0.12}/>
+                                                <stop offset="95%" stopColor={c} stopOpacity={0}/>
+                                            </linearGradient>
+                                        ))}
+                                    </defs>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false}/>
+                                    <XAxis dataKey="label" tick={{fontSize:11,fill:'#94a3b8'}} tickLine={false} axisLine={false}/>
+                                    <YAxis tick={{fontSize:11,fill:'#94a3b8'}} tickLine={false} axisLine={false} width={58} tickFormatter={v=>`₱${v>=1000?`${(v/1000).toFixed(0)}k`:v}`}/>
+                                    <Tooltip content={<PesoTooltip/>}/>
+                                    <Legend iconType="circle" iconSize={8} wrapperStyle={{fontSize:12,paddingTop:12}}/>
+                                    <Area type="monotone" dataKey="revenue" name="Revenue" stroke="#3b82f6" strokeWidth={2} fill="url(#grv)" dot={false} activeDot={{r:4,strokeWidth:0}}/>
+                                    <Area type="monotone" dataKey="cogs"    name="COGS"    stroke="#f59e0b" strokeWidth={2} fill="url(#gcg)" dot={false} activeDot={{r:4,strokeWidth:0}}/>
+                                    <Area type="monotone" dataKey="profit"  name="Profit"  stroke="#10b981" strokeWidth={2} fill="url(#gpf)" dot={false} activeDot={{r:4,strokeWidth:0}}/>
+                                </AreaChart>
+                            </ResponsiveContainer>
+                        ) : chartMode==='margin' && marginData.length>0 ? (
+                            <ResponsiveContainer width="100%" height={260}>
+                                <AreaChart data={marginData} margin={{top:4,right:4,bottom:0,left:0}}>
+                                    <defs>
+                                        <linearGradient id="gmg" x1="0" y1="0" x2="0" y2="1">
+                                            <stop offset="5%"  stopColor="#8b5cf6" stopOpacity={0.12}/>
+                                            <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0}/>
+                                        </linearGradient>
+                                    </defs>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false}/>
+                                    <XAxis dataKey="label" tick={{fontSize:11,fill:'#94a3b8'}} tickLine={false} axisLine={false}/>
+                                    <YAxis tick={{fontSize:11,fill:'#94a3b8'}} tickLine={false} axisLine={false} width={40} tickFormatter={v=>`${v}%`} domain={[0,100]}/>
+                                    <Tooltip content={<PctTooltip/>}/>
+                                    <Area type="monotone" dataKey="margin" name="Profit Margin" stroke="#8b5cf6" strokeWidth={2} fill="url(#gmg)" dot={false} activeDot={{r:4,strokeWidth:0}}/>
+                                </AreaChart>
+                            </ResponsiveContainer>
+                        ) : (
+                            <EmptyState icon={BarChart3} msg="No chart data for this period"/>
+                        )}
+                    </div>
+                </div>
+
+                {/* Period summary */}
+                <div className="bg-white rounded-2xl border border-gray-100 p-5">
+                    <h3 className="text-sm font-semibold text-gray-900 mb-0.5">Period Summary</h3>
+                    <p className="text-xs text-gray-400 mb-4">{dateLabel}</p>
+                    <div className="divide-y divide-gray-50">
+                        <SummaryRow label="Total Revenue"    value={formatPeso(totalRevenue)}       valueClass="text-blue-600"/>
+                        <SummaryRow label="Gross Profit"     value={formatPeso(grossProfit)}         valueClass="text-emerald-600"/>
+                        <SummaryRow label="Total COGS"       value={formatPeso(totalCOGS)}           valueClass="text-amber-600"/>
+                        <SummaryRow label="Profit Margin"    value={`${profitMargin}%`}              />
+                        <SummaryRow label="Cost %"           value={`${costPercentage}%`}            />
+                        <SummaryRow label="Total Orders"     value={formatNumber(totalOrders)}       />
+                        <SummaryRow label="Items Sold"       value={formatNumber(totalItemsSold)}    />
+                        <SummaryRow label="Avg Order Value"  value={formatPeso(averageOrderValue)}   />
+                    </div>
+
+                    {stockAlerts.length > 0 && (
+                        <div className="mt-5 pt-4 border-t border-gray-100">
+                            <div className="flex items-center gap-1.5 mb-3">
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-500"/>
+                                <span className="text-xs font-semibold text-gray-700">Stock Alerts</span>
+                                <span className="ml-auto text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-semibold">{stockAlerts.length}</span>
+                            </div>
+                            {stockAlerts.slice(0,4).map((item,i)=>(
+                                <div key={i} className="flex items-center justify-between py-1.5 text-xs border-b border-gray-50 last:border-0">
+                                    <div>
+                                        <p className="font-medium text-gray-800">{item.name}</p>
+                                        <p className="text-gray-400">{item.quantity} {item.unit} remaining</p>
+                                    </div>
+                                    <span className="text-amber-600 font-medium">Min {item.min_stock}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {/* ── Daily Sales Table ── */}
+            <SectionCard title="Daily Sales Breakdown" icon={BarChart3} className="mb-5">
+                {salesData.length > 0 ? (
+                    <div className="overflow-x-auto">
+                        <table className="w-full">
+                            <thead>
+                                <tr className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider border-b border-gray-100">
+                                    <th className="pb-3">Date</th>
+                                    <th className="pb-3 text-right">Orders</th>
+                                    <th className="pb-3 text-right">Items Sold</th>
+                                    <th className="pb-3 text-right">Revenue</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-50">
+                                {salesData.map((d,i)=>(
+                                    <tr key={i} className="hover:bg-gray-50 transition-colors">
+                                        <td className="py-3 text-sm text-gray-700 font-medium">{d.date}</td>
+                                        <td className="py-3 text-sm text-gray-600 text-right">{d.orders}</td>
+                                        <td className="py-3 text-sm text-gray-600 text-right">{d.items_sold}</td>
+                                        <td className="py-3 text-sm font-semibold text-gray-900 text-right">{formatPeso(d.revenue)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                            <tfoot>
+                                <tr className="border-t-2 border-gray-200 bg-gray-50">
+                                    <td className="pt-3 pb-1 px-1 text-sm font-bold text-gray-900">Total</td>
+                                    <td className="pt-3 pb-1 text-sm font-bold text-gray-900 text-right">{formatNumber(totalOrders)}</td>
+                                    <td className="pt-3 pb-1 text-sm font-bold text-gray-900 text-right">{formatNumber(totalItemsSold)}</td>
+                                    <td className="pt-3 pb-1 text-sm font-bold text-blue-600 text-right">{formatPeso(totalRevenue)}</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                ) : <EmptyState icon={BarChart3} msg="No sales data for this period"/>}
+            </SectionCard>
+
+            {/* ── 3-col row: Items / Payments / Order Types ── */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
+                <SectionCard title="Top Selling Items" icon={Package}>
+                    {topItems.length > 0 ? (
+                        <table className="w-full">
+                            <thead>
+                                <tr className="text-xs font-semibold text-gray-400 uppercase tracking-wider border-b border-gray-100">
+                                    <th className="pb-3 text-left">#</th>
+                                    <th className="pb-3 text-left">Item</th>
+                                    <th className="pb-3 text-right">Qty</th>
+                                    <th className="pb-3 text-right">Revenue</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-50">
+                                {topItems.slice(0,8).map((item,i)=>(
+                                    <tr key={i} className="hover:bg-gray-50 transition-colors">
+                                        <td className="py-2.5 text-xs text-gray-400 font-medium">{i+1}</td>
+                                        <td className="py-2.5 text-sm font-medium text-gray-800 pr-2">{item.item_name}</td>
+                                        <td className="py-2.5 text-sm text-gray-600 text-right">{formatNumber(item.quantity)}</td>
+                                        <td className="py-2.5 text-sm font-semibold text-gray-900 text-right">{formatPeso(item.revenue)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    ) : <EmptyState icon={Package} msg="No items data"/>}
+                </SectionCard>
+
+                <SectionCard title="Payment Methods" icon={CreditCard}>
+                    {paymentMethods.length > 0 ? (
+                        <div className="space-y-3">
+                            {paymentMethods.map((m,i)=>{
+                                const pct = totalRevenue>0?((m.total/totalRevenue)*100).toFixed(1):0;
+                                return (
+                                    <div key={i}>
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-sm font-medium text-gray-800">{m.method}</span>
+                                            <span className="text-sm font-semibold text-gray-900">{formatPeso(m.total)}</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <div className="flex-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                                                <div className="h-full bg-blue-500 rounded-full" style={{width:`${pct}%`}}/>
+                                            </div>
+                                            <span className="text-xs text-gray-400 w-10 text-right">{pct}%</span>
+                                        </div>
+                                        <p className="text-xs text-gray-400 mt-0.5">{formatNumber(m.order_count)} orders</p>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : <EmptyState icon={CreditCard} msg="No payment data"/>}
+                </SectionCard>
+
+                <SectionCard title="Order Types" icon={ShoppingBag}>
+                    {orderTypes.length > 0 ? (
+                        <div className="space-y-3">
+                            {orderTypes.map((t,i)=>{
+                                const pct = totalOrders>0?((t.count/totalOrders)*100).toFixed(1):0;
+                                const colors = ['bg-emerald-500','bg-blue-500','bg-purple-500'];
+                                return (
+                                    <div key={i}>
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-sm font-medium text-gray-800">{typeLabels[t.order_type]||t.order_type}</span>
+                                            <span className="text-sm font-semibold text-gray-900">{formatPeso(t.total)}</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <div className="flex-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                                                <div className={`h-full ${colors[i%colors.length]} rounded-full`} style={{width:`${pct}%`}}/>
+                                            </div>
+                                            <span className="text-xs text-gray-400 w-10 text-right">{pct}%</span>
+                                        </div>
+                                        <p className="text-xs text-gray-400 mt-0.5">{formatNumber(t.count)} orders</p>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : <EmptyState icon={ShoppingBag} msg="No order type data"/>}
+                </SectionCard>
+            </div>
+
+            {/* ── Top Items by Profit ── */}
+            {topPerformingItems.length > 0 && (
+                <SectionCard title="Top Items by Profit" icon={TrendingUp}>
+                    <div className="overflow-x-auto">
+                        <table className="w-full">
+                            <thead>
+                                <tr className="text-xs font-semibold text-gray-400 uppercase tracking-wider border-b border-gray-100">
+                                    <th className="pb-3 text-left">#</th>
+                                    <th className="pb-3 text-left">Item</th>
+                                    <th className="pb-3 text-right">Units Sold</th>
+                                    <th className="pb-3 text-right">Revenue</th>
+                                    <th className="pb-3 text-right">Gross Profit</th>
+                                    <th className="pb-3 text-right">Margin</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-50">
+                                {topPerformingItems.map((item,i)=>(
+                                    <tr key={i} className="hover:bg-gray-50 transition-colors">
+                                        <td className="py-3 text-xs text-gray-400 font-medium">{i+1}</td>
+                                        <td className="py-3 text-sm font-medium text-gray-900">{item.item_name}</td>
+                                        <td className="py-3 text-sm text-gray-600 text-right">{formatNumber(item.units_sold)}</td>
+                                        <td className="py-3 text-sm text-gray-700 text-right">{formatPeso(item.total_revenue)}</td>
+                                        <td className="py-3 text-sm font-semibold text-emerald-600 text-right">{formatPeso(item.gross_profit)}</td>
+                                        <td className="py-3 text-right">
+                                            <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${item.profit_margin>=50?'bg-emerald-50 text-emerald-700':item.profit_margin>=25?'bg-amber-50 text-amber-700':'bg-red-50 text-red-600'}`}>
+                                                {item.profit_margin}%
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </SectionCard>
+            )}
+        </AdminLayout>
     );
 }
