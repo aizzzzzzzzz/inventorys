@@ -8,6 +8,45 @@ const formatPeso = (amount) => {
 export default function ReceiptModal({ sale, onClose, businessInfo }) {
     if (!sale) return null;
 
+    const toNumber = (value) => {
+        const numeric = Number(value);
+        return Number.isFinite(numeric) ? numeric : 0;
+    };
+
+    const firstValidAmount = (...values) => {
+        for (const value of values) {
+            if (value === null || value === undefined || value === '') continue;
+
+            const numeric = toNumber(value);
+            if (numeric !== 0) {
+                return numeric;
+            }
+        }
+
+        for (const value of values) {
+            if (value === null || value === undefined || value === '') continue;
+
+            const numeric = toNumber(value);
+            if (Number.isFinite(numeric)) {
+                return numeric;
+            }
+        }
+
+        return 0;
+    };
+
+    const subtotalFromItems = (sale.items || []).reduce((sum, item) => {
+        const quantity = toNumber(item.quantity || 1);
+        const unitPrice = toNumber(item.unit_price ?? item.price ?? 0);
+        const itemSubtotal = toNumber(item.subtotal ?? quantity * unitPrice);
+
+        return sum + itemSubtotal;
+    }, 0);
+
+    const subtotal = firstValidAmount(sale.subtotal, sale.amount, subtotalFromItems, 0);
+    const discountAmount = firstValidAmount(sale.discount_amount, sale.discount, 0);
+    const totalAmount = firstValidAmount(sale.total_amount, sale.total, sale.amount_due, sale.grand_total, subtotal - discountAmount, 0);
+
     const handlePrint = () => {
         window.print();
     };
@@ -128,17 +167,17 @@ export default function ReceiptModal({ sale, onClose, businessInfo }) {
                         <div className="border-t-2 border-gray-800 pt-4 space-y-2">
                             <div className="flex justify-between text-sm">
                                 <span className="text-gray-600">Subtotal</span>
-                                <span className="font-medium text-gray-900">{formatPeso(sale.total_amount + (sale.discount_amount || 0))}</span>
+                                <span className="font-medium text-gray-900">{formatPeso(subtotal)}</span>
                             </div>
-                            {sale.discount_amount > 0 && (
+                            {discountAmount > 0 && (
                                 <div className="flex justify-between text-sm">
                                     <span className="text-gray-600">Discount</span>
-                                    <span className="font-medium text-red-600">-{formatPeso(sale.discount_amount)}</span>
+                                    <span className="font-medium text-red-600">-{formatPeso(discountAmount)}</span>
                                 </div>
                             )}
                             <div className="flex justify-between text-lg font-bold border-t border-gray-300 pt-2">
                                 <span className="text-gray-900">Total</span>
-                                <span className="text-gray-900">{formatPeso(sale.total_amount)}</span>
+                                <span className="text-gray-900">{formatPeso(totalAmount)}</span>
                             </div>
                         </div>
 

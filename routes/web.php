@@ -30,7 +30,7 @@ Route::get('/', function () {
             'admin'         => '/admin/dashboard',
             'manager'       => '/admin/dashboard',
             'cashier'       => '/cashier/pos',
-            'resto'         => '/cashier/pos', // legacy
+            'resto'         => '/cashier/pos',
             'kitchen'       => '/admin/kitchen',
             'kitchen_resto' => '/admin/kitchen',
             'customer'      => '/menu',
@@ -77,6 +77,29 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
 });
+
+// ==================== MANAGER PASSWORD VERIFICATION ====================
+Route::middleware(['auth'])->post('/manager/verify', function (Illuminate\Http\Request $request) {
+    $password = $request->input('password');
+    
+    if (empty($password)) {
+        return response()->json(['valid' => false, 'message' => 'Password is required'], 400);
+    }
+    
+    $manager = App\Models\User::whereIn('role', ['manager', 'admin'])
+        ->where('is_active', true)
+        ->first();
+    
+    if ($manager && Illuminate\Support\Facades\Hash::check($password, $manager->password)) {
+        return response()->json([
+            'valid' => true, 
+            'manager_name' => $manager->name,
+            'manager_role' => $manager->role
+        ]);
+    }
+    
+    return response()->json(['valid' => false, 'message' => 'Invalid manager password'], 401);
+})->name('manager.verify');
 
 // Kitchen shortcuts for account-specific redirects
 Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager'])->prefix('kitchen')->group(function () {
@@ -198,6 +221,9 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
         Route::delete('/ingredients/{ingredient}', [InventoryController::class, 'deleteIngredient'])->name('ingredients.delete');
         Route::post('/bulk-update-stock', [InventoryController::class, 'bulkUpdateStock'])->name('bulk-update-stock');
         
+        // ADD STOCK TO EXISTING INGREDIENT
+        Route::post('/add-stock', [InventoryController::class, 'addStock'])->name('add-stock');
+        
         // Recipes
         Route::get('/items-with-recipes', [InventoryController::class, 'getItemsWithRecipes'])->name('items-with-recipes');
         Route::get('/items/{item}/recipe', [InventoryController::class, 'getItemRecipe'])->name('item-recipe');
@@ -231,6 +257,9 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
 
         // ── Audit Trail ──────────────────────────────────────────────────────────
         Route::get('/audit-trail', [InventoryController::class, 'getAuditTrailData'])->name('audit-trail');
+
+        // ── Stock Audit Import ───────────────────────────────────────────────────
+        Route::post('/stock-audit-import', [InventoryController::class, 'importStockAudit'])->name('stock-audit-import');
 
         // ── Wastage Record ───────────────────────────────────────────────────────
         Route::get('/wastage',  [InventoryController::class, 'getWastageData'])->name('wastage');
@@ -267,6 +296,7 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'exte
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');
     Route::post('/orders/{order}/pay', [PosController::class, 'markAsPaid'])->name('cashier.orders.pay');
+    Route::post('/orders/{order}/start', [PosController::class, 'markAsPreparing'])->name('cashier.orders.start');
     Route::post('/orders/{order}/ready', [PosController::class, 'markAsReady'])->name('cashier.orders.ready');
     Route::post('/orders/{order}/preparing', [PosController::class, 'markAsPreparing'])->name('cashier.orders.preparing');
     Route::post('/orders/{order}/complete', [PosController::class, 'complete'])->name('cashier.orders.complete');
@@ -294,9 +324,12 @@ Route::middleware(['auth', 'verified', 'role:cashier', 'extend.session'])->prefi
 // Kitchen staff and administrators can access the kitchen display
 Route::middleware(['auth', 'verified', 'role:kitchen,kitchen_resto,admin,manager', 'extend.session'])->prefix('admin')->name('admin.')->group(function () {
     Route::prefix('kitchen')->name('kitchen.')->group(function () {
-        // Main kitchen display - NOW USING THE CORRECT CONTROLLER
+        // Main kitchen display - using KitchenOrderController
         Route::get('/', [KitchenOrderController::class, 'index'])->name('index');
-
+        
+        // Get orders with date filtering for kitchen display (API endpoint)
+        Route::get('/orders', [KitchenOrderController::class, 'getOrders'])->name('orders');
+        
         // Polling and real-time
         Route::get('/check-new', [KitchenOrderController::class, 'checkNewOrders'])->name('check-new');
 

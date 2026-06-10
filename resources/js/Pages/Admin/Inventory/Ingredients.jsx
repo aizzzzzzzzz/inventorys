@@ -1,5 +1,4 @@
 // resources/js/Pages/Admin/Inventory/Ingredients.jsx
-
 import React, { useEffect, useRef, useState } from 'react';
 import {
     Package,
@@ -18,7 +17,6 @@ import {
     Zap,
     Users,
     DollarSign,
-    RefreshCw,
 } from 'lucide-react';
 import { formatPHDate, formatPHDateTime, todayPH } from '@/utils/phTime';
 
@@ -57,14 +55,11 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 export default function Ingredients({
     ingredients: initialIngredients = [],
     activePool = 'resto',
-    availablePools = ['resto', 'kitchen'],
 }) {
     const [ingredients, setIngredients] = useState(initialIngredients);
     const [searchTerm, setSearchTerm] = useState('');
     const [showAddModal, setShowAddModal] = useState(false);
     const [usagePeriod, setUsagePeriod] = useState('daily');
-    const [currentPool, setCurrentPool] = useState(activePool);
-    const [isRefreshing, setIsRefreshing] = useState(false);
 
     const [showEditModal, setShowEditModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -94,36 +89,6 @@ export default function Ingredients({
     
     const updateSearchRef = useRef(null);
     const updateDropdownRef = useRef(null);
-
-    // Function to fetch ingredients for current pool
-    const fetchIngredients = async (pool = currentPool) => {
-        setIsRefreshing(true);
-        try {
-            const response = await fetch(`/admin/inventory/ingredients?pool=${encodeURIComponent(pool)}`, {
-                headers: {
-                    'Accept': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                }
-            });
-            const data = await response.json();
-            
-            if (data.success && data.ingredients) {
-                setIngredients(data.ingredients);
-            } else if (data.ingredients) {
-                setIngredients(data.ingredients);
-            }
-        } catch (error) {
-            console.error('Failed to fetch ingredients:', error);
-            showNotification('Failed to refresh ingredients', 'error');
-        } finally {
-            setIsRefreshing(false);
-        }
-    };
-
-    // Fetch ingredients when component mounts or pool changes
-    useEffect(() => {
-        fetchIngredients(currentPool);
-    }, [currentPool]);
 
     // Close dropdown when clicking outside
     useEffect(() => {
@@ -191,7 +156,7 @@ export default function Ingredients({
 
         setIsLoading(true);
         try {
-            const response = await fetch(`/admin/inventory/update-stock?pool=${encodeURIComponent(currentPool)}`, {
+            const response = await fetch(withPool('/admin/inventory/update-stock'), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -215,7 +180,7 @@ export default function Ingredients({
                 const newToken = await refreshCsrfToken();
                 if (newToken) {
                     // Retry with new token
-                    const retryResponse = await fetch(`/admin/inventory/update-stock?pool=${encodeURIComponent(currentPool)}`, {
+                    const retryResponse = await fetch(withPool('/admin/inventory/update-stock'), {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -235,7 +200,7 @@ export default function Ingredients({
                     });
                     const data = await retryResponse.json();
                     if (data.success) {
-                        await fetchIngredients(currentPool);
+                        setIngredients(data.ingredients);
                         setShowUpdateModal(false);
                         showNotification(`Stock updated for ${updateSelected.name}`);
                     } else {
@@ -249,7 +214,7 @@ export default function Ingredients({
             const data = await response.json();
 
             if (data.success) {
-                await fetchIngredients(currentPool);
+                setIngredients(data.ingredients);
                 setShowUpdateModal(false);
                 showNotification(`Stock updated for ${updateSelected.name}`);
             } else {
@@ -286,7 +251,7 @@ export default function Ingredients({
         const updatesPayload = buildBulkUpdatesPayload();
         setIsLoading(true);
         try {
-            const response = await fetch(`/admin/inventory/bulk-update-stock?pool=${encodeURIComponent(currentPool)}`, {
+            const response = await fetch(withPool('/admin/inventory/bulk-update-stock'), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -306,7 +271,7 @@ export default function Ingredients({
                 const newToken = await refreshCsrfToken();
                 if (newToken) {
                     // Retry with new token
-                    const retryResponse = await fetch(`/admin/inventory/bulk-update-stock?pool=${encodeURIComponent(currentPool)}`, {
+                    const retryResponse = await fetch(withPool('/admin/inventory/bulk-update-stock'), {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -322,7 +287,7 @@ export default function Ingredients({
                     });
                     const data = await retryResponse.json();
                     if (data.success) {
-                        await fetchIngredients(currentPool);
+                        setIngredients(data.ingredients);
                         setShowUpdateModal(false);
                         setBulkUpdates([]);
                         showNotification('Stock updated successfully');
@@ -336,7 +301,7 @@ export default function Ingredients({
             
             const data = await response.json();
             if (data.success) {
-                await fetchIngredients(currentPool);
+                setIngredients(data.ingredients);
                 setShowUpdateModal(false);
                 setBulkUpdates([]);
                 showNotification('Stock updated successfully');
@@ -351,6 +316,12 @@ export default function Ingredients({
     };
 
     // ───────────────────────────────────────────────────────────────────────
+
+    const withPool = (url) => `${url}${url.includes('?') ? '&' : '?'}pool=${encodeURIComponent(activePool)}`;
+
+    useEffect(() => {
+        setIngredients(initialIngredients || []);
+    }, [initialIngredients]);
 
     // Filter ingredients (main table)
     const filteredIngredients = ingredients.filter(ing =>
@@ -400,6 +371,9 @@ export default function Ingredients({
 
         return '';
     };
+
+    const getCsrfToken = () =>
+        document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
 
     // Handle add ingredient
     const [formData, setFormData] = useState({
@@ -459,7 +433,7 @@ export default function Ingredients({
         e.preventDefault();
         setIsLoading(true);
         try {
-            const response = await fetch(`/admin/inventory/ingredients?pool=${encodeURIComponent(currentPool)}`, {
+            const response = await fetch(withPool('/admin/inventory/ingredients'), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -474,7 +448,7 @@ export default function Ingredients({
                 const newToken = await refreshCsrfToken();
                 if (newToken) {
                     // Retry with new token
-                    const retryResponse = await fetch(`/admin/inventory/ingredients?pool=${encodeURIComponent(currentPool)}`, {
+                    const retryResponse = await fetch(withPool('/admin/inventory/ingredients'), {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -485,7 +459,7 @@ export default function Ingredients({
                     });
                     const data = await retryResponse.json();
                     if (data.success) {
-                        await fetchIngredients(currentPool);
+                        setIngredients([...ingredients, data.ingredient]);
                         setShowAddModal(false);
                         setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
                         showNotification('Ingredient added successfully');
@@ -499,7 +473,7 @@ export default function Ingredients({
             
             const data = await response.json();
             if (data.success) {
-                await fetchIngredients(currentPool);
+                setIngredients([...ingredients, data.ingredient]);
                 setShowAddModal(false);
                 setFormData({ name: '', unit: 'kg', is_dry: true, pieces_per_box: null, quantity: 0, min_stock: 1, cost_per_unit: 0 });
                 showNotification('Ingredient added successfully');
@@ -517,7 +491,7 @@ export default function Ingredients({
         e.preventDefault();
         setIsLoading(true);
         try {
-            const response = await fetch(`/admin/inventory/ingredients/${selectedIngredient.id}?pool=${encodeURIComponent(currentPool)}`, {
+            const response = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -532,7 +506,7 @@ export default function Ingredients({
                 const newToken = await refreshCsrfToken();
                 if (newToken) {
                     // Retry with new token
-                    const retryResponse = await fetch(`/admin/inventory/ingredients/${selectedIngredient.id}?pool=${encodeURIComponent(currentPool)}`, {
+                    const retryResponse = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
                         method: 'PUT',
                         headers: {
                             'Content-Type': 'application/json',
@@ -543,7 +517,9 @@ export default function Ingredients({
                     });
                     const data = await retryResponse.json();
                     if (data.success) {
-                        await fetchIngredients(currentPool);
+                        setIngredients(ingredients.map(ing =>
+                            ing.id === selectedIngredient.id ? data.ingredient : ing
+                        ));
                         setShowEditModal(false);
                         showNotification('Ingredient updated successfully');
                     } else {
@@ -556,7 +532,9 @@ export default function Ingredients({
             
             const data = await response.json();
             if (data.success) {
-                await fetchIngredients(currentPool);
+                setIngredients(ingredients.map(ing =>
+                    ing.id === selectedIngredient.id ? data.ingredient : ing
+                ));
                 setShowEditModal(false);
                 showNotification('Ingredient updated successfully');
             } else {
@@ -577,7 +555,7 @@ export default function Ingredients({
         }
         setIsLoading(true);
         try {
-            const response = await fetch(`/admin/inventory/ingredients/${selectedIngredient.id}?pool=${encodeURIComponent(currentPool)}`, {
+            const response = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
                 method: 'DELETE',
                 headers: {
                     'X-CSRF-TOKEN': getCsrfToken(),
@@ -590,7 +568,7 @@ export default function Ingredients({
                 const newToken = await refreshCsrfToken();
                 if (newToken) {
                     // Retry with new token
-                    const retryResponse = await fetch(`/admin/inventory/ingredients/${selectedIngredient.id}?pool=${encodeURIComponent(currentPool)}`, {
+                    const retryResponse = await fetch(withPool(`/admin/inventory/ingredients/${selectedIngredient.id}`), {
                         method: 'DELETE',
                         headers: {
                             'X-CSRF-TOKEN': newToken,
@@ -599,7 +577,7 @@ export default function Ingredients({
                     });
                     const data = await retryResponse.json();
                     if (data.success) {
-                        await fetchIngredients(currentPool);
+                        setIngredients(ingredients.filter(ing => ing.id !== selectedIngredient.id));
                         setShowDeleteModal(false);
                         showNotification('Ingredient deleted successfully');
                     } else {
@@ -612,7 +590,7 @@ export default function Ingredients({
             
             const data = await response.json();
             if (data.success) {
-                await fetchIngredients(currentPool);
+                setIngredients(ingredients.filter(ing => ing.id !== selectedIngredient.id));
                 setShowDeleteModal(false);
                 showNotification('Ingredient deleted successfully');
             } else {
@@ -642,35 +620,13 @@ export default function Ingredients({
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `ingredients-${currentPool}-${todayPH()}.csv`;
+        a.download = `ingredients-${todayPH()}.csv`;
         a.click();
     };
 
     const exportUsageReport = () => {
         const period = usagePeriod === 'daily' ? 'daily' : usagePeriod;
-        window.location.href = `/admin/inventory/reports/export-usage?period=${period}&pool=${encodeURIComponent(currentPool)}`;
-        setShowUsageExport(false);
-    };
-
-    const [showUsageExport, setShowUsageExport] = useState(false);
-
-    useEffect(() => {
-        if (!showUsageExport) return;
-        const handler = (e) => {
-            if (!e.target.closest('[data-export-dropdown]')) setShowUsageExport(false);
-        };
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
-    }, [showUsageExport]);
-
-    // Handle pool change
-    const handlePoolChange = (pool) => {
-        setCurrentPool(pool);
-    };
-
-    // Refresh data manually
-    const handleRefresh = () => {
-        fetchIngredients(currentPool);
+        window.location.href = `/admin/inventory/reports/export-usage?period=${period}&pool=${encodeURIComponent(activePool)}`;
     };
 
     return (
@@ -694,85 +650,34 @@ export default function Ingredients({
             <div className="space-y-4">
                 <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3">
                     <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                        {/* Pool Selector - only show if multiple pools available */}
-                        {availablePools.length > 1 && (
-                            <div className="inline-flex w-fit items-center rounded-lg border border-gray-200 bg-white p-1">
-                                {availablePools.map((pool) => (
-                                    <button
-                                        key={pool}
-                                        onClick={() => handlePoolChange(pool)}
-                                        className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                                            currentPool === pool
-                                                ? 'bg-emerald-600 text-white shadow-sm'
-                                                : 'text-gray-600 hover:bg-gray-100'
-                                        }`}
-                                    >
-                                        {poolLabel(pool)} Pool
-                                    </button>
-                                ))}
-                            </div>
-                        )}
+                        <div className="inline-flex w-fit items-center rounded-lg border border-gray-200 bg-white p-1">
+                            {[
+                                { value: 'daily', label: 'Daily' },
+                                { value: 'week', label: 'Weekly' },
+                                { value: 'month', label: 'Monthly' },
+                            ].map((option) => (
+                                <button
+                                    key={option.value}
+                                    onClick={() => setUsagePeriod(option.value)}
+                                    className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                                        usagePeriod === option.value
+                                            ? 'bg-gray-900 text-white shadow-sm'
+                                            : 'text-gray-600 hover:bg-gray-100'
+                                    }`}
+                                >
+                                    {option.label}
+                                </button>
+                            ))}
+                        </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                             <button
-                                onClick={handleRefresh}
-                                disabled={isRefreshing}
-                                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                                onClick={exportUsageReport}
+                                className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100"
                             >
-                                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                                Refresh
+                                <Download className="h-4 w-4" />
+                                Export Usage
                             </button>
-
-                            <div className="inline-flex w-fit items-center rounded-lg border border-gray-200 bg-white p-1">
-                                {[
-                                    { value: 'daily', label: 'Daily' },
-                                    { value: 'week', label: 'Weekly' },
-                                    { value: 'month', label: 'Monthly' },
-                                ].map((option) => (
-                                    <button
-                                        key={option.value}
-                                        onClick={() => setUsagePeriod(option.value)}
-                                        className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                                            usagePeriod === option.value
-                                                ? 'bg-gray-900 text-white shadow-sm'
-                                                : 'text-gray-600 hover:bg-gray-100'
-                                        }`}
-                                    >
-                                        {option.label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            <div className="relative" data-export-dropdown>
-                                <button
-                                    onClick={() => setShowUsageExport(!showUsageExport)}
-                                    className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100"
-                                >
-                                    <Download className="h-4 w-4" />
-                                    Usage Report
-                                </button>
-                                {showUsageExport && (
-                                    <div className="absolute right-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg z-50 w-48 overflow-hidden">
-                                        <div className="px-3 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                                            Export Period
-                                        </div>
-                                        {[
-                                            { value: 'daily', label: 'Today' },
-                                            { value: 'week', label: 'This Week' },
-                                            { value: 'month', label: 'This Month' },
-                                        ].map(opt => (
-                                            <button
-                                                key={opt.value}
-                                                onClick={() => exportUsageReport(opt.value)}
-                                                className="w-full text-left px-4 py-2.5 text-sm text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 flex items-center gap-2"
-                                            >
-                                                <Download className="h-3.5 w-3.5" />
-                                                {opt.label}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
 
                             <button
                                 onClick={exportIngredients}
@@ -803,7 +708,7 @@ export default function Ingredients({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
-                        <p className="text-xs text-gray-500">Total Ingredients ({poolLabel(currentPool)})</p>
+                        <p className="text-xs text-gray-500">Total Ingredients</p>
                         <p className="text-lg font-semibold text-gray-900">{ingredients.length}</p>
                     </div>
                     <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
@@ -826,7 +731,7 @@ export default function Ingredients({
                             type="text"
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
-                            placeholder={`Search ingredients in ${poolLabel(currentPool)} pool...`}
+                            placeholder="Search ingredients by name or unit..."
                             className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
                         />
                     </div>
@@ -849,119 +754,114 @@ export default function Ingredients({
 
             {/* Ingredients Table */}
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full">
-                        <thead className="bg-gray-50 border-b border-gray-200">
-                            <tr>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ingredient</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Unit</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Stock</th>
-                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Cost per Unit</th>
-                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Value</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Min Stock</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-200">
-                            {filteredIngredients.length === 0 ? (
-                                <tr>
-                                    <td colSpan={8} className="px-6 py-12 text-center">
-                                        <Package className="h-12 w-12 mx-auto text-gray-300 mb-3" />
-                                        <p className="text-gray-500">No ingredients found in {poolLabel(currentPool)} pool</p>
-                                        <p className="text-sm text-gray-400 mt-1">Click "Add Product" to create your first ingredient</p>
+                <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ingredient</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Unit</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Stock</th>
+                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Cost per Unit</th>
+                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Value</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Min Stock</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                        {filteredIngredients.map((ingredient) => {
+                            const isLowStock = ingredient.quantity <= ingredient.min_stock && ingredient.quantity > 0;
+                            const isOutOfStock = ingredient.quantity <= 0;
+                            const costPerUnit = ingredient.cost_per_unit || 0;
+                            const totalValue = ingredient.quantity * costPerUnit;
+
+                            return (
+                                <tr key={ingredient.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4">
+                                        <div className="space-y-1">
+                                            <div className="font-medium text-gray-900">{ingredient.name}</div>
+                                            <div className="text-xs text-gray-500">
+                                                {ingredient.last_or_number
+                                                    ? `Last OR: ${ingredient.last_or_number}${formatLastOrTimestamp(ingredient) ? ` • ${formatLastOrTimestamp(ingredient)}` : ''}`
+                                                    : 'Last OR: —'}
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4 text-gray-600">{ingredient.unit}</td>
+                                    <td className="px-6 py-4">
+                                        <span className={`font-medium ${
+                                            isOutOfStock ? 'text-red-600' :
+                                            isLowStock ? 'text-amber-600' : 'text-gray-900'
+                                        }`}>
+                                            {formatStock(ingredient)}
+                                        </span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <span className="font-medium text-gray-900">₱{Number(costPerUnit).toFixed(2)}</span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <span className={`font-semibold ${
+                                            totalValue > 0 ? 'text-green-600' : 'text-gray-400'
+                                        }`}>
+                                            ₱{Number(totalValue).toFixed(2)}
+                                        </span>
+                                    </td>
+                                    <td className="px-6 py-4 text-gray-600">{ingredient.min_stock}</td>
+                                    <td className="px-6 py-4">
+                                        {isOutOfStock ? (
+                                            <span className="px-2 py-1 bg-red-100 text-red-700 rounded-full text-xs font-medium">Out of Stock</span>
+                                        ) : isLowStock ? (
+                                            <span className="px-2 py-1 bg-amber-100 text-amber-700 rounded-full text-xs font-medium">Low Stock</span>
+                                        ) : (
+                                            <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">In Stock</span>
+                                        )}
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <button
+                                            onClick={() => {
+                                                setSelectedIngredient(ingredient);
+                                                setFormData({
+                                                    name: ingredient.name,
+                                                    unit: ingredient.unit,
+                                                    is_dry: ingredient.is_dry ?? true,
+                                                    pieces_per_box: ingredient.pieces_per_box ?? null,
+                                                    quantity: ingredient.quantity ?? 0,
+                                                    min_stock: ingredient.min_stock ?? 1,
+                                                    cost_per_unit: ingredient.cost_per_unit ?? 0,
+                                                });
+                                                setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
+                                                setShowCostCalc(false);
+                                                setShowEditModal(true);
+                                            }}
+                                            className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg mr-2"
+                                        >
+                                            <Edit className="h-4 w-4" />
+                                        </button>
+                                        <button
+                                            onClick={() => {
+                                                if (!ingredient.id) {
+                                                    showNotification('Cannot delete: Invalid ingredient ID', 'error');
+                                                    return;
+                                                }
+                                                setSelectedIngredient(ingredient);
+                                                setShowDeleteModal(true);
+                                            }}
+                                            className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                                        >
+                                            <Trash2 className="h-4 w-4" />
+                                        </button>
                                     </td>
                                 </tr>
-                            ) : (
-                                filteredIngredients.map((ingredient) => {
-                                    const isLowStock = ingredient.quantity <= ingredient.min_stock && ingredient.quantity > 0;
-                                    const isOutOfStock = ingredient.quantity <= 0;
-                                    const costPerUnit = ingredient.cost_per_unit || 0;
-                                    const totalValue = ingredient.quantity * costPerUnit;
+                            );
+                        })}
+                    </tbody>
+                </table>
 
-                                    return (
-                                        <tr key={ingredient.id} className="hover:bg-gray-50">
-                                            <td className="px-6 py-4">
-                                                <div className="space-y-1">
-                                                    <div className="font-medium text-gray-900">{ingredient.name}</div>
-                                                    <div className="text-xs text-gray-500">
-                                                        {ingredient.last_or_number
-                                                            ? `Last OR: ${ingredient.last_or_number}${formatLastOrTimestamp(ingredient) ? ` • ${formatLastOrTimestamp(ingredient)}` : ''}`
-                                                            : 'Last OR: —'}
-                                                    </div>
-                                                </div>
-                                            </td>
-                                            <td className="px-6 py-4 text-gray-600">{ingredient.unit}</td>
-                                            <td className="px-6 py-4">
-                                                <span className={`font-medium ${
-                                                    isOutOfStock ? 'text-red-600' :
-                                                    isLowStock ? 'text-amber-600' : 'text-gray-900'
-                                                }`}>
-                                                    {formatStock(ingredient)}
-                                                </span>
-                                            </td>
-                                            <td className="px-6 py-4 text-right">
-                                                <span className="font-medium text-gray-900">₱{Number(costPerUnit).toFixed(2)}</span>
-                                            </td>
-                                            <td className="px-6 py-4 text-right">
-                                                <span className={`font-semibold ${
-                                                    totalValue > 0 ? 'text-green-600' : 'text-gray-400'
-                                                }`}>
-                                                    ₱{Number(totalValue).toFixed(2)}
-                                                </span>
-                                            </td>
-                                            <td className="px-6 py-4 text-gray-600">{ingredient.min_stock}</td>
-                                            <td className="px-6 py-4">
-                                                {isOutOfStock ? (
-                                                    <span className="px-2 py-1 bg-red-100 text-red-700 rounded-full text-xs font-medium">Out of Stock</span>
-                                                ) : isLowStock ? (
-                                                    <span className="px-2 py-1 bg-amber-100 text-amber-700 rounded-full text-xs font-medium">Low Stock</span>
-                                                ) : (
-                                                    <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">In Stock</span>
-                                                )}
-                                            </td>
-                                            <td className="px-6 py-4 text-right">
-                                                <button
-                                                    onClick={() => {
-                                                        setSelectedIngredient(ingredient);
-                                                        setFormData({
-                                                            name: ingredient.name,
-                                                            unit: ingredient.unit,
-                                                            is_dry: ingredient.is_dry ?? true,
-                                                            pieces_per_box: ingredient.pieces_per_box ?? null,
-                                                            quantity: ingredient.quantity ?? 0,
-                                                            min_stock: ingredient.min_stock ?? 1,
-                                                            cost_per_unit: ingredient.cost_per_unit ?? 0,
-                                                        });
-                                                        setCostCalc({ packSize: '', packUnit: 'g', qtyPacks: '', minPacks: '' });
-                                                        setShowCostCalc(false);
-                                                        setShowEditModal(true);
-                                                    }}
-                                                    className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg mr-2"
-                                                >
-                                                    <Edit className="h-4 w-4" />
-                                                </button>
-                                                <button
-                                                    onClick={() => {
-                                                        if (!ingredient.id) {
-                                                            showNotification('Cannot delete: Invalid ingredient ID', 'error');
-                                                            return;
-                                                        }
-                                                        setSelectedIngredient(ingredient);
-                                                        setShowDeleteModal(true);
-                                                    }}
-                                                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
+                {filteredIngredients.length === 0 && (
+                    <div className="text-center py-12">
+                        <Package className="h-12 w-12 mx-auto text-gray-300 mb-3" />
+                        <p className="text-gray-500">No ingredients found</p>
+                    </div>
+                )}
             </div>
 
             {/* ── Combined Update Modal (replaces both Quick and Bulk) ─────────────────────────── */}
@@ -978,7 +878,7 @@ export default function Ingredients({
                                         ) : (
                                             <Users className="h-5 w-5 text-blue-600" />
                                         )}
-                                        {updateMode === 'single' ? 'Quick Stock Update' : 'Bulk Stock Update'} ({poolLabel(currentPool)})
+                                        {updateMode === 'single' ? 'Quick Stock Update' : 'Bulk Stock Update'} ({poolLabel(activePool)})
                                     </h3>
                                     <p className="text-xs text-gray-500 mt-0.5">
                                         {updateMode === 'single' 
@@ -1201,67 +1101,65 @@ export default function Ingredients({
                                         )}
                                     </div>
 
-                                    <div className="overflow-x-auto">
-                                        <table className="w-full">
-                                            <thead>
-                                                <tr className="bg-gray-50">
-                                                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Product Name</th>
-                                                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Current Stock #</th>
-                                                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Actual Counted Stock</th>
+                                    <table className="w-full">
+                                        <thead>
+                                            <tr className="bg-gray-50">
+                                                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Product Name</th>
+                                                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Current Stock #</th>
+                                                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Actual Counted Stock</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-200">
+                                            {bulkFilteredIngredients.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan={3} className="px-4 py-8 text-center text-sm text-gray-500">
+                                                        No ingredients match your filter
+                                                    </td>
                                                 </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-gray-200">
-                                                {bulkFilteredIngredients.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={3} className="px-4 py-8 text-center text-sm text-gray-500">
-                                                            No ingredients match your filter
-                                                        </td>
-                                                    </tr>
-                                                ) : (
-                                                    bulkFilteredIngredients.map(ing => {
-                                                        const isLow = ing.quantity <= ing.min_stock && ing.quantity > 0;
-                                                        const isOut = ing.quantity <= 0;
-                                                        return (
-                                                            <tr key={ing.id} className={isOut ? 'bg-red-50' : isLow ? 'bg-amber-50' : ''}>
-                                                                <td className="px-4 py-2">
-                                                                    <div className="font-medium flex items-center gap-2">
-                                                                        {ing.name}
-                                                                        {isOut && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full">out</span>}
-                                                                        {isLow && !isOut && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full">low</span>}
-                                                                    </div>
-                                                                    <div className="text-xs text-gray-500">{ing.unit}</div>
-                                                                </td>
-                                                                <td className={`px-4 py-2 font-medium ${isOut ? 'text-red-600' : isLow ? 'text-amber-600' : 'text-gray-700'}`}>
-                                                                    {ing.quantity}
-                                                                </td>
-                                                                <td className="px-4 py-2">
-                                                                    <input
-                                                                        type="number"
-                                                                        step="0.001"
-                                                                        min="0"
-                                                                        value={bulkUpdates.find(u => u.id === ing.id)?.quantity ?? ing.quantity}
-                                                                        onChange={(e) => {
-                                                                            const value = Number.parseFloat(e.target.value);
-                                                                            setBulkUpdates(prev => {
-                                                                                const existing = prev.findIndex(u => u.id === ing.id);
-                                                                                if (existing >= 0) {
-                                                                                    const newUpdates = [...prev];
-                                                                                    newUpdates[existing] = { id: ing.id, quantity: Number.isFinite(value) ? value : 0 };
-                                                                                    return newUpdates;
-                                                                                }
-                                                                                return [...prev, { id: ing.id, quantity: Number.isFinite(value) ? value : 0 }];
-                                                                            });
-                                                                        }}
-                                                                        className="w-24 px-2 py-1 border border-gray-300 rounded"
-                                                                    />
-                                                                </td>
-                                                            </tr>
-                                                        );
-                                                    })
-                                                )}
-                                            </tbody>
-                                        </table>
-                                    </div>
+                                            ) : (
+                                                bulkFilteredIngredients.map(ing => {
+                                                    const isLow = ing.quantity <= ing.min_stock && ing.quantity > 0;
+                                                    const isOut = ing.quantity <= 0;
+                                                    return (
+                                                        <tr key={ing.id} className={isOut ? 'bg-red-50' : isLow ? 'bg-amber-50' : ''}>
+                                                            <td className="px-4 py-2">
+                                                                <div className="font-medium flex items-center gap-2">
+                                                                    {ing.name}
+                                                                    {isOut && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full">out</span>}
+                                                                    {isLow && !isOut && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full">low</span>}
+                                                                </div>
+                                                                <div className="text-xs text-gray-500">{ing.unit}</div>
+                                                            </td>
+                                                            <td className={`px-4 py-2 font-medium ${isOut ? 'text-red-600' : isLow ? 'text-amber-600' : 'text-gray-700'}`}>
+                                                                {ing.quantity}
+                                                            </td>
+                                                            <td className="px-4 py-2">
+                                                                <input
+                                                                    type="number"
+                                                                    step="0.001"
+                                                                    min="0"
+                                                                    value={bulkUpdates.find(u => u.id === ing.id)?.quantity ?? ing.quantity}
+                                                                    onChange={(e) => {
+                                                                        const value = Number.parseFloat(e.target.value);
+                                                                        setBulkUpdates(prev => {
+                                                                            const existing = prev.findIndex(u => u.id === ing.id);
+                                                                            if (existing >= 0) {
+                                                                                const newUpdates = [...prev];
+                                                                                newUpdates[existing] = { id: ing.id, quantity: Number.isFinite(value) ? value : 0 };
+                                                                                return newUpdates;
+                                                                            }
+                                                                            return [...prev, { id: ing.id, quantity: Number.isFinite(value) ? value : 0 }];
+                                                                        });
+                                                                    }}
+                                                                    className="w-24 px-2 py-1 border border-gray-300 rounded"
+                                                                />
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
 
                                     {bulkSearch || bulkStatusFilter !== 'all' ? (
                                         <p className="text-xs text-gray-400 mt-2">

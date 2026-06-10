@@ -277,7 +277,7 @@ class DashboardController extends Controller
                 'unit_price' => (float) $item->unit_price,
                 'total_price' => (float) $item->total_price,
                 'category' => $categoryName,
-                'special_instructions' => $item->special_instructions,
+                'special_instructions' => SaleItem::cleanNotes($item->special_instructions),
             ];
         });
         
