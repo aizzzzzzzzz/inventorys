@@ -13,6 +13,11 @@ return new class extends Migration
     {
         Schema::create('expenses', function (Blueprint $table) {
             $table->id();
+            $table->date('date')->nullable()->index();
+            $table->decimal('amount', 10, 2)->default(0);
+            $table->text('description')->nullable();
+            $table->string('category')->nullable();
+            $table->string('payment_method')->nullable();
             $table->timestamps();
         });
     }

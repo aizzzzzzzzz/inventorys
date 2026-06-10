@@ -394,25 +394,30 @@ export default function SettingsPage({ auth, settings = {} }) {
             if (businessLogo instanceof File) {
                 formData.append('business_logo', businessLogo);
             }
-
+    
             const response = await fetch('/admin/settings', {
                 method: 'POST',
                 headers: {
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content,
                     'Accept': 'application/json',
+                    // CRITICAL: Don't set Content-Type! Let browser handle it with FormData
                 },
                 body: formData,
             });
+            
             const data = await response.json();
+            
             if (data.success) {
                 setSaved(true);
                 setTimeout(() => setSaved(false), 2500);
+                
                 // Update logo preview with the saved path
                 if (data.logo_path) {
                     setLogoPreview(`/storage/${data.logo_path}`);
+                    setBusinessLogo(null); // Clear the file from state
                 }
             } else {
-                setSaveError(data.message || 'Failed to save.');
+                setSaveError(data.message || 'Failed to save settings.');
             }
         } catch (err) {
             console.error('Failed to save settings:', err);

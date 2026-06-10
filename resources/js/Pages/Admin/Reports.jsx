@@ -443,6 +443,7 @@ export default function Reports({
     salesRecords     = [],
     stockAlerts      = [],
     expensesData     = [],
+    dashboardMetrics = {},
     filters          = {},
 }) {
     const [dateRange,  setDateRange]  = useState(filters?.range || 'today');
@@ -638,6 +639,84 @@ export default function Reports({
                     )}
                 </div>
             </div>
+
+            {/* ── StoreHub-Style Report Dashboard ── */}
+            {dashboardMetrics?.rows?.length > 0 && (
+                <SectionCard title="Report Dashboard" icon={BarChart3} className="mb-5">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                            <thead>
+                                <tr className="text-left font-semibold text-gray-400 uppercase tracking-wider border-b border-gray-100">
+                                    <th className="pb-3 pr-3 whitespace-nowrap">Date / Time</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Total Sales</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Transactions</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Discount</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Disc %</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Tax</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Rounding</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Shipping</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Svc Charge</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Gross Profit</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">GP %</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Returned</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Net Sales</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Avg Net Sales</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">New Cust.</th>
+                                    <th className="pb-3 px-2 text-right whitespace-nowrap">Pax</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-50">
+                                {dashboardMetrics.rows.map((row, i) => (
+                                    <tr key={i} className="hover:bg-gray-50 transition-colors">
+                                        <td className="py-2.5 pr-3 text-gray-700 font-medium whitespace-nowrap">
+                                            {new Date(row.date + 'T00:00:00').toLocaleDateString('en-PH', { weekday:'short', month:'short', day:'numeric', year:'numeric' })}
+                                        </td>
+                                        <td className="py-2.5 px-2 text-right font-semibold text-blue-700">{formatPeso(row.total_sales)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-700">{formatNumber(row.total_transactions)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-600">{formatPeso(row.total_discount)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-500">{row.discount_pct}%</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-600">{formatPeso(row.tax)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-500">{formatPeso(row.total_rounding)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-500">{formatPeso(row.shipping_fee)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-500">{formatPeso(row.service_charge)}</td>
+                                        <td className="py-2.5 px-2 text-right font-semibold text-emerald-700">{formatPeso(row.gross_profit)}</td>
+                                        <td className="py-2.5 px-2 text-right">
+                                            <span className={`font-semibold ${row.gross_profit_pct >= 50 ? 'text-emerald-600' : row.gross_profit_pct >= 25 ? 'text-amber-600' : 'text-red-500'}`}>{row.gross_profit_pct}%</span>
+                                        </td>
+                                        <td className="py-2.5 px-2 text-right text-red-500">{formatPeso(row.total_sales_returned)}</td>
+                                        <td className="py-2.5 px-2 text-right font-semibold text-gray-900">{formatPeso(row.net_sales)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-600">{formatPeso(row.average_net_sales)}</td>
+                                        <td className="py-2.5 px-2 text-right text-purple-600">{formatNumber(row.new_customers)}</td>
+                                        <td className="py-2.5 px-2 text-right text-gray-600">{formatNumber(row.pax)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                            {dashboardMetrics.total && (
+                                <tfoot>
+                                    <tr className="border-t-2 border-gray-200 bg-blue-50 font-bold text-xs">
+                                        <td className="pt-3 pb-2 pr-3 text-gray-900">TOTAL</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-blue-700">{formatPeso(dashboardMetrics.total.total_sales)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-800">{formatNumber(dashboardMetrics.total.total_transactions)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-700">{formatPeso(dashboardMetrics.total.total_discount)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-600">{dashboardMetrics.total.discount_pct}%</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-700">{formatPeso(dashboardMetrics.total.tax)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-600">{formatPeso(dashboardMetrics.total.total_rounding)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-600">{formatPeso(dashboardMetrics.total.shipping_fee)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-600">{formatPeso(dashboardMetrics.total.service_charge)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-emerald-700">{formatPeso(dashboardMetrics.total.gross_profit)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-emerald-600">{dashboardMetrics.total.gross_profit_pct}%</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-red-500">{formatPeso(dashboardMetrics.total.total_sales_returned)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-900">{formatPeso(dashboardMetrics.total.net_sales)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-700">{formatPeso(dashboardMetrics.total.average_net_sales)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-purple-600">{formatNumber(dashboardMetrics.total.new_customers)}</td>
+                                        <td className="pt-3 pb-2 px-2 text-right text-gray-700">{formatNumber(dashboardMetrics.total.pax)}</td>
+                                    </tr>
+                                </tfoot>
+                            )}
+                        </table>
+                    </div>
+                </SectionCard>
+            )}
 
             {/* ── Daily Sales Table ── */}
             <SectionCard title="Daily Sales Breakdown" icon={BarChart3} className="mb-5">

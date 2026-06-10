@@ -21,6 +21,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'role' => \App\Http\Middleware\CheckRole::class,
             'extend.session' => \App\Http\Middleware\ExtendSessionForKitchenCashier::class,
+            'cashier.shift.open' => \App\Http\Middleware\EnsureOpenCashierShift::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

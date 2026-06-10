@@ -150,7 +150,6 @@ export default function Foods({
     const [loading, setLoading] = useState({ type: '', id: '' });
     const [refreshing, setRefreshing] = useState(false);
     
-    // Stats state
     const [stats, setStats] = useState({
         total_categories: total_categories || 0,
         total_main_categories: 0,
@@ -160,17 +159,13 @@ export default function Foods({
         available_items: available_items || 0
     });
 
-    // FoodItemForm state
     const [showItemForm, setShowItemForm] = useState(false);
     const [selectedItem, setSelectedItem] = useState(null);
-    const [ingredientsList, setIngredientsList] = useState([]);
-    const [isFetchingIngredients, setIsFetchingIngredients] = useState(false);
+    const [ingredients, setIngredients] = useState([]);
 
-    // Image file input refs
     const addImageInputRef = useRef(null);
     const editImageInputRef = useRef(null);
     
-    // Filtered and sorted items
     const roleFilteredCategories = categories.filter(cat => {
         if (isKitchenRole) return cat.is_kitchen_category;
         if (isRestoRole) return !cat.is_kitchen_category;
@@ -182,8 +177,8 @@ export default function Foods({
     }, {});
 
     const roleFilteredItems = items.filter(item => {
-        if (isKitchenRole) return item.menu_visibility === 'kitchen' || item.menu_visibility === 'both';
-        if (isRestoRole) return item.menu_visibility === 'resto' || item.menu_visibility === 'both';
+        if (isKitchenRole) return item.menu_visibility === 'kitchen';
+        if (isRestoRole) return item.menu_visibility === 'resto';
         return true;
     });
 
@@ -220,10 +215,8 @@ export default function Foods({
         }
     });
     
-    // Filtered categories (main categories only)
     const filteredMainCategories = roleFilteredCategories.filter(cat => !cat.parent_id);
     
-    // Pagination calculations for items
     const totalItemPages = Math.ceil(filteredItems.length / itemsPerPage);
     const paginatedItems = filteredItems.slice(
         (currentPage - 1) * itemsPerPage,
@@ -232,61 +225,15 @@ export default function Foods({
     const filteredAvailableCount = filteredItems.filter(item => item.is_available).length;
     const filteredUnavailableCount = filteredItems.length - filteredAvailableCount;
     
-    // Pagination calculations for main categories
     const totalCategoryPages = Math.ceil(filteredMainCategories.length / categoriesPerPage);
     const paginatedCategories = filteredMainCategories.slice(
         (categoryPage - 1) * categoriesPerPage,
         categoryPage * categoriesPerPage
     );
     
-    // Reset page when filter/search changes
     useEffect(() => {
         setCurrentPage(1);
     }, [searchTerm, filterCategory, filterCategoryType, sortBy]);
-
-    // Fetch ingredients for the FoodItemForm
-    const fetchIngredientsForForm = async () => {
-        setIsFetchingIngredients(true);
-        try {
-            const poolParam = isKitchenRole ? 'kitchen' : 'resto';
-            const response = await fetch(`/admin/inventory/ingredients?pool=${poolParam}&limit=1000`, {
-                headers: {
-                    'Accept': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                }
-            });
-            const data = await response.json();
-            
-            if (data.success && data.ingredients) {
-                setIngredientsList(data.ingredients);
-            } else if (data.ingredients) {
-                setIngredientsList(data.ingredients);
-            } else {
-                // Fallback: try without pool param
-                const fallbackResponse = await fetch('/admin/inventory/ingredients?limit=1000', {
-                    headers: {
-                        'Accept': 'application/json',
-                        'X-Requested-With': 'XMLHttpRequest',
-                    }
-                });
-                const fallbackData = await fallbackResponse.json();
-                if (fallbackData.success && fallbackData.ingredients) {
-                    setIngredientsList(fallbackData.ingredients);
-                } else if (fallbackData.ingredients) {
-                    setIngredientsList(fallbackData.ingredients);
-                }
-            }
-        } catch (error) {
-            console.error('Failed to fetch ingredients:', error);
-        } finally {
-            setIsFetchingIngredients(false);
-        }
-    };
-
-    // Fetch ingredients when component mounts
-    useEffect(() => {
-        fetchIngredientsForForm();
-    }, []);
 
     const clearItemFilters = () => {
         setSearchTerm('');
@@ -295,7 +242,6 @@ export default function Foods({
         setSortBy('name');
     };
 
-    // Show notification
     const showNotification = (message, type = 'success') => {
         setNotification({ show: true, message, type });
         
@@ -315,7 +261,6 @@ export default function Foods({
         }
     };
     
-    // Format price with peso sign
     const formatPrice = (price) => {
         if (price === null || price === undefined || price === '') return '₱0.00';
         const numPrice = Number(price);
@@ -323,7 +268,6 @@ export default function Foods({
         return `₱${numPrice.toFixed(2)}`;
     };
     
-    // Get CSRF token
     const getCsrfToken = () => {
         const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
         if (metaToken) return metaToken;
@@ -336,7 +280,6 @@ export default function Foods({
         return xsrfCookie ? decodeURIComponent(xsrfCookie) : '';
     };
     
-    // Handle image selection for add item
     const handleAddImageSelect = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -362,7 +305,6 @@ export default function Foods({
         reader.readAsDataURL(file);
     };
     
-    // Handle image selection for edit item
     const handleEditImageSelect = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -389,19 +331,16 @@ export default function Foods({
         reader.readAsDataURL(file);
     };
     
-    // Remove image from add item
     const removeAddImage = () => {
         setNewItem(prev => ({ ...prev, image: null, image_preview: null }));
         if (addImageInputRef.current) addImageInputRef.current.value = '';
     };
     
-    // Remove image from edit item
     const removeEditImage = () => {
         setEditItem(prev => ({ ...prev, image: null, image_preview: null, remove_image: true }));
         if (editImageInputRef.current) editImageInputRef.current.value = '';
     };
     
-    // Refresh all data
     const refreshData = async () => {
         setRefreshing(true);
         try {
@@ -432,9 +371,6 @@ export default function Foods({
                 setItems(itemData.items || []);
             }
             
-            // Also refresh ingredients
-            await fetchIngredientsForForm();
-            
             showNotification('Data refreshed successfully');
         } catch (error) {
             showNotification('Failed to refresh data', 'error');
@@ -443,7 +379,27 @@ export default function Foods({
         }
     };
 
-    // Handle save item from FoodItemForm
+    const fetchIngredients = async () => {
+        try {
+            const response = await fetch('/admin/inventory/ingredients', {
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                }
+            });
+            const data = await response.json();
+            if (data.success || data.ingredients) {
+                setIngredients(data.ingredients || []);
+            }
+        } catch (error) {
+            console.error('Failed to fetch ingredients:', error);
+        }
+    };
+
+    useEffect(() => {
+        fetchIngredients();
+    }, []);
+
     const handleSaveItem = async (formData) => {
         const baseUrl = isKitchenRestoRole ? '/admin/kitchen-items' : '/admin/food-items';
         const url = selectedItem
@@ -455,9 +411,6 @@ export default function Foods({
         }
 
         const csrfToken = getCsrfToken();
-        if (csrfToken && !formData.has('_token')) {
-            formData.append('_token', csrfToken);
-        }
 
         try {
             const response = await fetch(url, {
@@ -482,8 +435,6 @@ export default function Foods({
                 setShowItemForm(false);
                 setSelectedItem(null);
                 showNotification(selectedItem ? 'Item updated successfully' : 'Item added successfully');
-                // Refresh ingredients list in case new ingredients were added
-                await fetchIngredientsForForm();
             } else {
                 showNotification(data.message || 'Failed to save item', 'error');
             }
@@ -492,7 +443,6 @@ export default function Foods({
         }
     };
     
-    // Toggle category status
     const toggleCategoryStatus = async (category) => {
         setLoading({ type: 'category-toggle', id: category.id });
         try {
@@ -522,7 +472,6 @@ export default function Foods({
         }
     };
     
-    // Toggle item status
     const toggleItemStatus = async (item) => {
         setLoading({ type: 'item-toggle', id: item.id });
         try {
@@ -552,7 +501,6 @@ export default function Foods({
         }
     };
     
-    // Add category
     const handleAddCategory = async (e) => {
         e.preventDefault();
         if (!newCategory.name.trim()) {
@@ -593,7 +541,7 @@ export default function Foods({
         }
     };
     
-    // Add item with image upload
+    // FIXED: Add item with image upload
     const handleAddItem = async (e) => {
         e.preventDefault();
         
@@ -640,16 +588,14 @@ export default function Foods({
             formData.append('price', newItem.price);
         }
         
-        if (newItem.image) {
-            formData.append('image', newItem.image);
-        }
-
-        const csrfToken = getCsrfToken();
-        if (csrfToken && !formData.has('_token')) {
-            formData.append('_token', csrfToken);
+        // FIX: Check if image is a valid File before appending
+        if (newItem.image instanceof File) {
+            formData.append('image', newItem.image, newItem.image.name);
         }
         
         try {
+            const csrfToken = getCsrfToken();
+            
             const response = await fetch('/admin/food-items', {
                 method: 'POST',
                 credentials: 'same-origin',
@@ -660,6 +606,14 @@ export default function Foods({
                 },
                 body: formData
             });
+            
+            if (!response.ok) {
+                if (response.status === 413) {
+                    throw new Error('Image file is too large. Maximum size is 2MB.');
+                }
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(errorData.message || `Server error (${response.status})`);
+            }
             
             const data = await response.json();
             
@@ -677,15 +631,17 @@ export default function Foods({
                     image: null, image_preview: null
                 });
                 setShowAddItemModal(false);
+            } else {
+                showNotification(data.message || 'Failed to add item', 'error');
             }
         } catch (error) {
-            showNotification('Failed to add item', 'error');
+            console.error('Add item error:', error);
+            showNotification(error.message || 'Failed to add item', 'error');
         } finally {
             setLoading({ type: '', id: '' });
         }
     };
     
-    // Update category
     const handleUpdateCategory = async (e) => {
         e.preventDefault();
         if (!editCategory.name.trim()) {
@@ -725,7 +681,7 @@ export default function Foods({
         }
     };
     
-    // Update item with image upload
+    // FIXED: Update item with image upload
     const handleUpdateItem = async (e) => {
         e.preventDefault();
         
@@ -773,20 +729,18 @@ export default function Foods({
             formData.append('price', editItem.price);
         }
         
-        if (editItem.image) {
-            formData.append('image', editItem.image);
+        // FIX: Check if image is a valid File before appending
+        if (editItem.image instanceof File) {
+            formData.append('image', editItem.image, editItem.image.name);
         }
         
         if (editItem.remove_image) {
             formData.append('remove_image', '1');
         }
-
-        const csrfToken = getCsrfToken();
-        if (csrfToken && !formData.has('_token')) {
-            formData.append('_token', csrfToken);
-        }
         
         try {
+            const csrfToken = getCsrfToken();
+            
             const response = await fetch(`/admin/food-items/${editItem.id}`, {
                 method: 'POST',
                 credentials: 'same-origin',
@@ -798,6 +752,14 @@ export default function Foods({
                 body: formData
             });
             
+            if (!response.ok) {
+                if (response.status === 413) {
+                    throw new Error('Image file is too large. Maximum size is 2MB.');
+                }
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(errorData.message || `Server error (${response.status})`);
+            }
+            
             const data = await response.json();
             
             if (data.success) {
@@ -806,15 +768,17 @@ export default function Foods({
                 ));
                 showNotification('Item updated successfully');
                 setShowEditItemModal(false);
+            } else {
+                showNotification(data.message || 'Failed to update item', 'error');
             }
         } catch (error) {
-            showNotification('Failed to update item', 'error');
+            console.error('Update item error:', error);
+            showNotification(error.message || 'Failed to update item', 'error');
         } finally {
             setLoading({ type: '', id: '' });
         }
     };
     
-    // Delete category
     const handleDeleteCategory = async (id) => {
         setLoading({ type: 'delete-category', id });
         try {
@@ -855,7 +819,6 @@ export default function Foods({
         }
     };
     
-    // Delete item
     const handleDeleteItem = async (id) => {
         setLoading({ type: 'delete-item', id });
         try {
@@ -895,7 +858,6 @@ export default function Foods({
         }
     };
     
-    // Handle delete with validation
     const handleDelete = async () => {
         if (!deleteTarget.id || deleteTarget.id === undefined || deleteTarget.id === null || deleteTarget.id === '') {
             showNotification('Cannot delete: Invalid item ID', 'error');
@@ -912,7 +874,6 @@ export default function Foods({
         setDeleteTarget({ type: '', id: '', name: '' });
     };
     
-    // Add subcategory
     const handleAddSubcategory = async (e) => {
         e.preventDefault();
         if (!newSubcategory.name.trim()) {
@@ -959,7 +920,6 @@ export default function Foods({
         }
     };
     
-    // Update subcategory
     const handleUpdateSubcategory = async (e) => {
         e.preventDefault();
         if (!editSubcategory.name.trim()) {
@@ -1000,7 +960,6 @@ export default function Foods({
         }
     };
     
-    // Open edit modals
     const openEditCategoryModal = (category) => {
         setEditCategory({
             id: category.id,
@@ -1044,7 +1003,6 @@ export default function Foods({
         setShowEditItemModal(true);
     };
     
-    // Open delete modal with validation
     const openDeleteModal = (type, id, name) => {
         if (!id || id === undefined || id === null || id === '') {
             console.error('Cannot open delete modal: Invalid or missing ID');
@@ -1055,13 +1013,11 @@ export default function Foods({
         setShowDeleteModal(true);
     };
     
-    // View image
     const viewImage = (imageUrl) => {
         setSelectedImage(imageUrl);
         setShowImageModal(true);
     };
     
-    // Clean up on unmount
     useEffect(() => {
         return () => {
             if (notificationTimeoutRef.current) {
@@ -1070,10 +1026,8 @@ export default function Foods({
         };
     }, []);
     
-    // Get main categories for dropdown
     const mainCategories = roleFilteredCategories.filter(cat => !cat.parent_id);
     
-    // Pagination Component
     const Pagination = ({ currentPage, totalPages, onPageChange, itemsPerPage, onItemsPerPageChange, totalItems }) => {
         if (totalPages <= 1) return null;
         
@@ -1443,48 +1397,48 @@ export default function Foods({
                                                     )}
                                                 </div>
                                             </div>
-                                            <div className="flex items-center gap-2">
-                                                <button
-                                                    onClick={() => toggleCategoryStatus(category)}
-                                                    className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                                                        category.is_active
-                                                            ? 'bg-green-100 text-green-700 hover:bg-green-200'
-                                                            : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
-                                                    }`}
-                                                    disabled={loading.type === 'category-toggle' && loading.id === category.id}
-                                                >
-                                                    {loading.type === 'category-toggle' && loading.id === category.id ? (
-                                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                                    ) : category.is_active ? 'Active' : 'Inactive'}
-                                                </button>
-                                                <button
-                                                    onClick={() => openEditCategoryModal(category)}
-                                                    className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                                                >
-                                                    <Edit className="h-4 w-4" />
-                                                </button>
-                                                <button
-                                                    onClick={() => openDeleteModal('category', category.id, category.name)}
-                                                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
-                                                <button
-                                                    onClick={() => {
-                                                        setNewSubcategory({ 
-                                                            name: '', 
-                                                            description: '',
-                                                            is_kitchen_category: false,
-                                                            parent_id: category.id
-                                                        });
-                                                        setShowAddSubcategoryModal(true);
-                                                    }}
-                                                    className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
-                                                    title="Add subcategory"
-                                                >
-                                                    <Plus className="h-4 w-4" />
-                                                </button>
-                                            </div>
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        onClick={() => toggleCategoryStatus(category)}
+                                                        className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                                                            category.is_active
+                                                                ? 'bg-green-100 text-green-700 hover:bg-green-200'
+                                                                : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                                                        }`}
+                                                        disabled={loading.type === 'category-toggle' && loading.id === category.id}
+                                                    >
+                                                        {loading.type === 'category-toggle' && loading.id === category.id ? (
+                                                            <Loader2 className="h-4 w-4 animate-spin" />
+                                                        ) : category.is_active ? 'Active' : 'Inactive'}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => openEditCategoryModal(category)}
+                                                        className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                                                    >
+                                                        <Edit className="h-4 w-4" />
+                                                    </button>
+                                                    <button
+                                                        onClick={() => openDeleteModal('category', category.id, category.name)}
+                                                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                    >
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
+                                                    <button
+                                                        onClick={() => {
+                                                            setNewSubcategory({ 
+                                                                name: '', 
+                                                                description: '',
+                                                                is_kitchen_category: false,
+                                                                parent_id: category.id
+                                                            });
+                                                            setShowAddSubcategoryModal(true);
+                                                        }}
+                                                        className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
+                                                        title="Add subcategory"
+                                                    >
+                                                        <Plus className="h-4 w-4" />
+                                                    </button>
+                                                </div>
                                         </div>
                                     ))
                                 )}
@@ -2769,7 +2723,7 @@ export default function Foods({
                     categories={isKitchenRestoRole
                         ? categories.filter(c => c.is_kitchen_category)
                         : categories}
-                    ingredients={ingredientsList}
+                    ingredients={ingredients}
                     onSave={handleSaveItem}
                     onClose={() => {
                         setShowItemForm(false);

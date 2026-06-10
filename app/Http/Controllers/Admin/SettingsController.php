@@ -38,6 +38,11 @@ class SettingsController extends Controller
     {
         $settings = Setting::getMany($this->keys);
 
+        // If logo exists, add full URL
+        if (!empty($settings['business_logo'])) {
+            $settings['business_logo_url'] = asset('storage/' . $settings['business_logo']);
+        }
+
         return Inertia::render('Admin/Settings', [
             'auth'     => ['user' => auth()->user()],
             'settings' => $settings,
@@ -46,65 +51,101 @@ class SettingsController extends Controller
 
     public function update(Request $request)
     {
-        $data = $request->validate([
-            'business_name'         => 'nullable|string|max:255',
-            'business_tagline'      => 'nullable|string|max:255',
-            'business_logo'         => 'nullable|image|mimes:jpeg,png,jpg,gif,svg|max:2048',
-            'address'               => 'nullable|string|max:500',
-            'phone'                 => 'nullable|string|max:50',
-            'email'                 => 'nullable|email|max:255',
-            'tax_rate'              => 'nullable|numeric|min:0|max:100',
-            'service_charge'        => 'nullable|numeric|min:0|max:100',
-            'currency'              => 'nullable|string|max:10',
-            'receipt_header'        => 'nullable|string|max:500',
-            'receipt_footer'        => 'nullable|string|max:500',
-            'auto_print'            => 'nullable|boolean',
-            'show_tax'              => 'nullable|boolean',
-            'show_service_charge'   => 'nullable|boolean',
-            'default_order_type'    => 'nullable|string|max:50',
-            'require_customer_name' => 'nullable|boolean',
-            'auto_logout_minutes'   => 'nullable|integer|min:0',
-            'show_item_images'      => 'nullable|boolean',
-            'alert_sound'           => 'nullable|boolean',
-            'auto_ready_timer'      => 'nullable|integer|min:0',
-            'show_order_timer'      => 'nullable|boolean',
-        ]);
-
-        $logoPath = null;
-
-        // Handle logo upload
-        if ($request->hasFile('business_logo')) {
-            $file = $request->file('business_logo');
-            
-            // Delete old logo if exists
-            $oldLogo = Setting::get('business_logo');
-            if ($oldLogo && \Storage::disk('public')->exists($oldLogo)) {
-                \Storage::disk('public')->delete($oldLogo);
-            }
-            
-            // Store new logo
-            $logoPath = $file->store('logos', 'public');
-            Setting::set('business_logo', $logoPath);
-        }
-
-        foreach ($data as $key => $value) {
-            if ($key === 'business_logo') continue; // Already handled above
-            Setting::set($key, $value);
-        }
-
-        // Clear config/cache so new settings take effect immediately
         try {
-            \Artisan::call('config:clear');
-            \Artisan::call('cache:clear');
-        } catch (\Exception $e) {
-            // Non-fatal — settings still saved
-        }
+            $data = $request->validate([
+                'business_name'         => 'nullable|string|max:255',
+                'business_tagline'      => 'nullable|string|max:255',
+                'business_logo'         => 'nullable|file|image|mimes:jpeg,png,jpg,gif,svg|max:2048',
+                'address'               => 'nullable|string|max:500',
+                'phone'                 => 'nullable|string|max:50',
+                'email'                 => 'nullable|email|max:255',
+                'tax_rate'              => 'nullable|numeric|min:0|max:100',
+                'service_charge'        => 'nullable|numeric|min:0|max:100',
+                'currency'              => 'nullable|string|max:10',
+                'receipt_header'        => 'nullable|string|max:500',
+                'receipt_footer'        => 'nullable|string|max:500',
+                'auto_print'            => 'nullable|boolean',
+                'show_tax'              => 'nullable|boolean',
+                'show_service_charge'   => 'nullable|boolean',
+                'default_order_type'    => 'nullable|string|max:50',
+                'require_customer_name' => 'nullable|boolean',
+                'auto_logout_minutes'   => 'nullable|integer|min:0',
+                'show_item_images'      => 'nullable|boolean',
+                'alert_sound'           => 'nullable|boolean',
+                'auto_ready_timer'      => 'nullable|integer|min:0',
+                'show_order_timer'      => 'nullable|boolean',
+            ]);
 
-        return response()->json([
-            'success' => true,
-            'message' => 'Settings saved successfully.',
-            'logo_path' => $logoPath,
-        ]);
+            $logoPath = null;
+
+            // Handle logo upload
+            if ($request->hasFile('business_logo')) {
+                $file = $request->file('business_logo');
+                
+                if (!$file->isValid()) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Invalid file upload.'
+                    ], 400);
+                }
+
+                // Delete old logo if exists
+                $oldLogo = Setting::get('business_logo');
+                if ($oldLogo && \Storage::disk('public')->exists($oldLogo)) {
+                    \Storage::disk('public')->delete($oldLogo);
+                }
+                
+                // Generate unique filename
+                $extension = $file->getClientOriginalExtension();
+                $filename = 'logo_' . time() . '_' . uniqid() . '.' . $extension;
+                
+                // Store new logo
+                $logoPath = $file->storeAs('logos', $filename, 'public');
+                
+                if (!$logoPath) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Failed to save logo file.'
+                    ], 500);
+                }
+                
+                Setting::set('business_logo', $logoPath);
+            }
+
+            // Save all other settings
+            foreach ($data as $key => $value) {
+                if ($key === 'business_logo') continue;
+                Setting::set($key, $value);
+            }
+
+            // Clear cache
+            try {
+                \Artisan::call('config:clear');
+                \Artisan::call('cache:clear');
+                \Artisan::call('view:clear');
+            } catch (\Exception $e) {
+                // Non-fatal
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Settings saved successfully.',
+                'logo_path' => $logoPath,
+                'logo_url' => $logoPath ? asset('storage/' . $logoPath) : null,
+            ]);
+            
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation failed: ' . implode(', ', array_merge(...array_values($e->errors()))),
+            ], 422);
+        } catch (\Exception $e) {
+            \Log::error('Settings save error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'Error: ' . $e->getMessage()
+            ], 500);
+        }
     }
 
     public function dangerAction(Request $request, string $action)
@@ -118,31 +159,27 @@ class SettingsController extends Controller
 
             switch ($action) {
                 case 'clear-orders':
-                    // Delete all sale items first (FK), then sales/orders
-                    \DB::table('sale_items')->delete();
-                    \DB::table('sales')->delete();
+                    DB::table('sale_items')->delete();
+                    DB::table('sales')->delete();
                     return response()->json(['success' => true, 'message' => 'All orders deleted successfully.']);
 
                 case 'reset-txn-count':
-                    // Reset transaction sequence counter by clearing txn_date and txn_sequence
-                    \DB::table('sales')
+                    DB::table('sales')
                         ->whereNotNull('txn_date')
                         ->update([
                             'txn_date' => null,
                             'txn_sequence' => null,
-                            'txn_number' => \DB::raw('CONCAT("RESET-", id, "-", UNIX_TIMESTAMP())'),
+                            'txn_number' => DB::raw('CONCAT("RESET-", id, "-", UNIX_TIMESTAMP())'),
                         ]);
-                    return response()->json(['success' => true, 'message' => 'Transaction count reset successfully. All sales have been marked with RESET- prefix.']);
+                    return response()->json(['success' => true, 'message' => 'Transaction count reset successfully.']);
 
                 case 'reset-demo':
-                    // Wipe all settings back to defaults
-                    \DB::table('settings')->delete();
+                    DB::table('settings')->delete();
                     return response()->json(['success' => true, 'message' => 'Settings reset to factory defaults.']);
 
                 case 'delete-ingredients':
-                    // Remove recipe links first, then ingredients
-                    \DB::table('item_ingredients')->delete();
-                    \DB::table('ingredients')->delete();
+                    DB::table('item_ingredients')->delete();
+                    DB::table('ingredients')->delete();
                     return response()->json(['success' => true, 'message' => 'All ingredients deleted successfully.']);
 
                 default:
@@ -152,6 +189,7 @@ class SettingsController extends Controller
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
+
     public function clearCache()
     {
         try {
@@ -236,9 +274,9 @@ class SettingsController extends Controller
                     strtoupper((string) $row->pool_code),
                     $row->or_number,
                     $row->ingredient_name,
-                    $row->previous_stock,
-                    $row->counted_stock,
-                    $row->variance,
+                    number_format((float) $row->previous_stock, 3, '.', ''),
+                    number_format((float) $row->counted_stock, 3, '.', ''),
+                    number_format((float) $row->variance, 3, '.', ''),
                     ((int) $row->items_in_batch > 1 ? 'BULK' : 'SINGLE'),
                     $row->counted_by,
                     $row->notes,

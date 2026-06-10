@@ -15,6 +15,8 @@ use App\Http\Controllers\Admin\RestoOrderController;
 use App\Http\Controllers\Admin\CashSessionController;
 use App\Http\Controllers\Admin\ReportsController;
 use App\Http\Controllers\Cashier\DashboardController as CashierDashboardController;
+use App\Http\Controllers\Cashier\ShiftController;
+use App\Http\Controllers\Cashier\ShiftTransactionController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -40,6 +42,16 @@ Route::get('/', function () {
         'canRegister' => Route::has('register'),
     ]);
 });
+
+// ==================== LOGO STORAGE ROUTE ====================
+// Serve uploaded logo files (no auth required for images)
+Route::get('/storage/logos/{filename}', function ($filename) {
+    $path = storage_path('app/public/logos/' . $filename);
+    if (!file_exists($path)) {
+        abort(404);
+    }
+    return response()->file($path);
+})->where('filename', '.*');
 
 // Auth routes (handled by Breeze)
 require __DIR__.'/auth.php';
@@ -198,6 +210,32 @@ Route::middleware(['auth', 'verified', 'role:admin,manager,kitchen,kitchen_resto
         // Alerts
         Route::get('/low-stock-alerts', [InventoryController::class, 'getLowStockAlerts'])->name('low-stock-alerts');
 
+        // ── Stock Value ──────────────────────────────────────────────────────────
+        Route::get('/stock-value', [InventoryController::class, 'getStockValue'])->name('stock-value');
+
+        // ── Stock Return ─────────────────────────────────────────────────────────
+        Route::get('/stock-returns',  [InventoryController::class, 'getStockReturns'])->name('stock-returns');
+        Route::post('/stock-returns', [InventoryController::class, 'storeStockReturn'])->name('stock-returns.store');
+
+        // ── Stock Take ───────────────────────────────────────────────────────────
+        Route::get('/stock-takes',  [InventoryController::class, 'getStockTakes'])->name('stock-takes');
+        Route::post('/stock-takes', [InventoryController::class, 'submitStockTake'])->name('stock-takes.store');
+
+        // ── Stock Loss Report ────────────────────────────────────────────────────
+        Route::get('/stock-losses',  [InventoryController::class, 'getStockLosses'])->name('stock-losses');
+        Route::post('/stock-losses', [InventoryController::class, 'storeStockLoss'])->name('stock-losses.store');
+
+        // ── Stock Transfer ───────────────────────────────────────────────────────
+        Route::get('/stock-transfers',  [InventoryController::class, 'getStockTransfers'])->name('stock-transfers');
+        Route::post('/stock-transfers', [InventoryController::class, 'transferStock'])->name('stock-transfers.store');
+
+        // ── Audit Trail ──────────────────────────────────────────────────────────
+        Route::get('/audit-trail', [InventoryController::class, 'getAuditTrailData'])->name('audit-trail');
+
+        // ── Wastage Record ───────────────────────────────────────────────────────
+        Route::get('/wastage',  [InventoryController::class, 'getWastageData'])->name('wastage');
+        Route::post('/wastage', [InventoryController::class, 'storeWastage'])->name('wastage.store');
+
         // Usage Report export (CSV)
         Route::get('/reports/export-usage', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportUsageCsv'])->name('reports.export-usage');
         Route::get('/reports/export-stock-template', [App\Http\Controllers\Admin\InventoryReportController::class, 'exportStockCountTemplateCsv'])->name('reports.export-stock-template');
@@ -220,11 +258,11 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'exte
         return redirect('/cashier/pos');
     })->name('cashier.dashboard');
 
-    // Cash Session Management Routes
-    Route::get('/cash-session/current', [CashSessionController::class, 'current'])->name('cashier.cash-session.current');
-    Route::post('/cash-session/open', [CashSessionController::class, 'open'])->name('cashier.cash-session.open');
-    Route::post('/cash-session/close', [CashSessionController::class, 'close'])->name('cashier.cash-session.close');
-    Route::post('/cash-session/override', [CashSessionController::class, 'override'])->name('cashier.cash-session.override');
+    // Deprecated Cash Session routes (replaced by /cashier/shifts/*)
+    Route::get('/cash-session/current', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.current');
+    Route::post('/cash-session/open', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.open');
+    Route::post('/cash-session/close', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.close');
+    Route::post('/cash-session/override', fn () => response()->json(['success' => false, 'error' => 'Deprecated endpoint.'], 410))->name('cashier.cash-session.override');
 
     Route::get('/pos', [PosController::class, 'index'])->name('cashier.pos');
     Route::post('/pos/orders', [PosController::class, 'store'])->name('cashier.pos.orders.store');
@@ -238,6 +276,18 @@ Route::middleware(['auth', 'verified', 'role:cashier,resto,admin,manager', 'exte
     Route::get('/pos/order-updates', [PosController::class, 'getOrderUpdates'])->name('cashier.pos.order-updates');
     Route::get('/pos/menu-data', [PosController::class, 'getMenuData'])->name('cashier.pos.menu-data');
     Route::get('/pos/order-data', [PosController::class, 'getOrderData'])->name('cashier.pos.order-data');
+});
+
+// Cashier Shift + Transaction routes (cashier role only)
+Route::middleware(['auth', 'verified', 'role:cashier', 'extend.session'])->prefix('cashier')->group(function () {
+    Route::get('/shifts/current', [ShiftController::class, 'current'])->name('cashier.shifts.current');
+    Route::post('/shifts/check-in', [ShiftController::class, 'checkIn'])->name('cashier.shifts.check-in');
+    Route::post('/shifts/check-out', [ShiftController::class, 'checkOut'])->name('cashier.shifts.check-out');
+    Route::get('/shifts/{shift}/receipt', [ShiftController::class, 'receipt'])->name('cashier.shifts.receipt');
+
+    Route::post('/transactions', [ShiftTransactionController::class, 'store'])
+        ->middleware(['cashier.shift.open'])
+        ->name('cashier.transactions.store');
 });
 
 // ==================== KITCHEN ROUTES ====================

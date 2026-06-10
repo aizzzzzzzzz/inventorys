@@ -6,8 +6,12 @@ namespace App\Http\Controllers\Admin;
 
 use App\Events\KitchenOrderCreated;
 use App\Events\RestoOrderCreated;
+use App\Events\KitchenOrderStatusChanged;
+use App\Events\RestoOrderStatusChanged;
 use App\Http\Controllers\Controller;
 use App\Models\CashSession;
+use App\Models\CashierShift;
+use App\Models\CashierShiftTransaction;
 use App\Models\Category;
 use App\Models\IngredientStock;
 use App\Models\InventoryPool;
@@ -85,6 +89,11 @@ class PosController extends Controller
                 $order->room_number = $order->room_number ?? null;
                 $order->txn_number = $order->txn_number;
                 $order->order_number = $order->order_number;
+                $order->order_type = $order->order_type;
+                $order->is_unpaid = $order->order_type === 'dine_in'
+                    && is_null($order->payment_method_id)
+                    && is_null($order->paid_at)
+                    && ! in_array($order->status, ['completed', 'cancelled']);
 
                 return $order;
             });
@@ -204,6 +213,11 @@ class PosController extends Controller
                 'items' => $items, // Add items with kitchen_status
                 'formatted_total' => '₱'.number_format($order->total_amount, 2),
                 'formatted_time' => $order->created_at->format('h:i A'),
+                'order_type' => $order->order_type,
+                'is_unpaid' => $order->order_type === 'dine_in'
+                    && is_null($order->payment_method_id)
+                    && is_null($order->paid_at)
+                    && ! in_array($order->status, ['completed', 'cancelled']),
             ];
         }
 
@@ -445,8 +459,17 @@ class PosController extends Controller
                 $item->setAttribute('inventory_available_servings', $inventory['available_servings']);
                 $item->setAttribute('inventory_available_servings_whole', $inventoryWhole['available_servings'] ?? null);
 
-                // Add source field to identify this as a resto item
-                $item->setAttribute('source', 'resto');
+                // Set source field based on menu_visibility (not hardcoded to 'resto')
+                $visibility = strtolower(trim((string) ($item->menu_visibility ?? '')));
+                if ($visibility === 'kitchen') {
+                    $item->setAttribute('source', 'kitchen');
+                } elseif ($visibility === 'resto') {
+                    $item->setAttribute('source', 'resto');
+                } else {
+                    // For 'both', default to 'resto' for backward compatibility
+                    $item->setAttribute('source', 'resto');
+                }
+
                 $item->setAttribute(
                     'is_kitchen_category',
                     (bool) ($category->is_kitchen_category ?? false) || ($item->menu_visibility ?? null) === 'kitchen'
@@ -894,6 +917,11 @@ class PosController extends Controller
                 'items_list' => $itemsList,
                 'formatted_total' => '₱'.number_format($order->total_amount, 2),
                 'formatted_time' => $order->created_at->format('h:i A'),
+                'order_type' => $order->order_type,
+                'is_unpaid' => $order->order_type === 'dine_in'
+                    && is_null($order->payment_method_id)
+                    && is_null($order->paid_at)
+                    && ! in_array($order->status, ['completed', 'cancelled']),
             ];
         }
 
@@ -947,6 +975,27 @@ class PosController extends Controller
     {
         try {
             $isPersonal = (bool) $request->input('is_personal', false);
+            // Detect pay-later dine-in orders BEFORE validation so we can relax the
+            // payment_method_id rule accordingly.
+            $isPayLater = $request->input('order_type') === 'dine_in'
+                && (bool) $request->input('pay_later', false);
+            $cashierShift = null;
+
+            // Cashier users must be checked in to an open shift before creating sales.
+            $user = Auth::user();
+            if ($user && $user->role === 'cashier') {
+                $cashierShift = CashierShift::where('user_id', $user->id)
+                    ->where('status', 'open')
+                    ->latest('check_in_time')
+                    ->first();
+
+                if (! $cashierShift) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'No open shift found. Please check in first.',
+                    ], 409);
+                }
+            }
 
             // Get available payment method IDs from database for validation
             $availablePaymentMethodIds = PaymentMethod::where('is_active', true)->pluck('id')->toArray();
@@ -990,7 +1039,8 @@ class PosController extends Controller
                 'cash_received' => 'nullable|numeric|min:0',
                 'change_due' => 'nullable|numeric|min:0',
                 'employee_discount_amount' => 'nullable|numeric|min:0',
-                'payment_method_id' => $isPersonal ? 'nullable|integer' : $paymentMethodRule,
+                'payment_method_id' => ($isPersonal || $isPayLater) ? 'nullable|integer' : $paymentMethodRule,
+                'pay_later' => 'nullable|boolean',
             ]);
 
             Log::info('POS order creation started', [
@@ -1108,6 +1158,7 @@ class PosController extends Controller
 
             $sale = $this->createSaleWithDailyTxn([
                 'user_id' => Auth::id(),
+                'cashier_shift_id' => $cashierShift?->id,
                 'subtotal' => $subtotal,
                 'discount_amount' => $totalDiscount,
                 'service_charge_amount' => $serviceCharge,
@@ -1124,8 +1175,8 @@ class PosController extends Controller
                 'notes' => $validated['notes'] ?? null,
                 'discount_type' => $validated['discount_type'] ?? 'none',
                 'discount_value' => $validated['discount_value'] ?? 0,
-                'payment_method_id' => $isPersonal ? null : $validated['payment_method_id'],
-                'paid_at' => ! $hasKitchenItems ? now() : null,
+                'payment_method_id' => ($isPersonal || $isPayLater) ? null : $validated['payment_method_id'],
+                'paid_at' => $isPayLater ? null : (!$hasKitchenItems ? now() : null),
                 'cash_received' => $validated['cash_received'] ?? null,
                 'change_due' => $validated['change_due'] ?? null,
                 'vatable_total' => $vatBreakdown['vatable_total'],
@@ -1326,11 +1377,15 @@ class PosController extends Controller
                 'txn_number' => $sale->txn_number,
                 'invoice_number' => $sale->invoice_number,
                 'date' => $sale->created_at->format('Y-m-d H:i:s'),
+                'created_at' => $sale->created_at->format('Y-m-d H:i:s'),
                 'cashier' => $sale->user?->name ?? 'Unknown',
                 'subtotal' => (float) $sale->subtotal,
                 'discount' => (float) $sale->discount_amount,
+                'discount_amount' => (float) $sale->discount_amount,
                 'service_charge' => (float) $sale->service_charge_amount,
+                'service_charge_amount' => (float) $sale->service_charge_amount,
                 'total' => (float) $totalAmount,
+                'total_amount' => (float) $totalAmount,
                 'payment_method' => $sale->paymentMethod?->name ?? 'N/A',
                 'cash_received' => $sale->cash_received ? (float) $sale->cash_received : null,
                 'change_due' => $sale->change_due ? (float) $sale->change_due : null,
@@ -1348,8 +1403,9 @@ class PosController extends Controller
                     'order_number' => $sale->order_number,
                     'txn_number' => $sale->txn_number,
                     'has_kitchen_items' => $hasKitchenItems,
+                    'pay_later' => $isPayLater,
                 ],
-                'receipt' => $receiptData,
+                'receipt' => $isPayLater ? null : $receiptData,
             ]);
 
         } catch (\Exception $e) {
@@ -1364,57 +1420,179 @@ class PosController extends Controller
         }
     }
 
-    public function markAsPaid(Request $request, Sale $sale)
+    public function markAsPaid(Request $request, $order)
     {
         try {
+            // Fetch the sale by ID to ensure it exists
+            $sale = Sale::findOrFail($order);
+            
+            $validated = $request->validate([
+                'payment_method_id' => 'required|integer',
+                'cash_received'     => 'nullable|numeric|min:0',
+                'change_due'        => 'nullable|numeric|min:0',
+            ]);
+
+            Log::info('Marking order as paid', [
+                'order_id' => $sale->id,
+                'payment_method_id' => $validated['payment_method_id'],
+                'current_status' => $sale->status,
+            ]);
+
             DB::beginTransaction();
 
+            // Update sale with payment information
             $updateData = [
-                'status' => 'completed',
-                'payment_method_id' => $request->payment_method_id ?? 1,
+                'payment_method_id' => $validated['payment_method_id'],
+                'cash_received'     => $validated['cash_received'] ?? null,
+                'change_due'        => $validated['change_due'] ?? null,
             ];
 
-            // Only update paid_at if column exists
+            // Only add paid_at if the column exists
             if (Schema::hasColumn('sales', 'paid_at')) {
                 $updateData['paid_at'] = now();
             }
 
             $sale->update($updateData);
 
-            // Calculate and save COGS data if not already calculated
-            if (! $sale->total_cost) {
-                try {
-                    $sale->saveCostData();
-                    Log::info('COGS calculated for order #'.$sale->id.' (markAsPaid)', [
-                        'total_cost' => $sale->total_cost,
-                        'gross_profit' => $sale->gross_profit,
-                        'profit_margin' => $sale->profit_margin,
-                    ]);
-                } catch (\Exception $e) {
-                    Log::error('COGS calculation failed for order #'.$sale->id.': '.$e->getMessage());
-                }
-            }
-
             DB::commit();
 
-            // Update menu last updated timestamp to trigger POS refresh
+            // Update cache to trigger POS refresh
             cache()->put('menu_last_updated', time(), 3600);
 
-            return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as paid successfully!');
+            // Reload order with full relationships for receipt and broadcast
+            $sale->load([
+                'saleItems.item',
+                'saleItems.kitchenItem',
+                'paymentMethod',
+                'user', // cashier
+            ]);
+
+            // Determine if order has kitchen items
+            $hasKitchenItems = $this->saleHasKitchenItems((int) $sale->id);
+
+            // Broadcast status change event to kitchen and POS displays
+            if ($hasKitchenItems) {
+                event(new KitchenOrderStatusChanged($sale, 'paid'));
+            } else {
+                event(new RestoOrderStatusChanged($sale, 'paid'));
+            }
+
+            Log::info('Status change event broadcasted', [
+                'order_id' => $sale->id,
+                'has_kitchen_items' => $hasKitchenItems,
+                'event_type' => $hasKitchenItems ? 'KitchenOrderStatusChanged' : 'RestoOrderStatusChanged',
+            ]);
+
+            // Format items for receipt
+            $receiptItems = $sale->saleItems->map(function ($saleItem) {
+                $itemName = $saleItem->item_name ??
+                           optional($saleItem->item)->name ??
+                           optional($saleItem->kitchenItem)->name ??
+                           'Unknown Item';
+
+                return [
+                    'name' => $itemName,
+                    'quantity' => (int) $saleItem->quantity,
+                    'price' => (float) $saleItem->unit_price,
+                    'subtotal' => (float) ($saleItem->unit_price * $saleItem->quantity),
+                ];
+            })->values()->toArray();
+
+            // Get settings from database
+            $settings = Setting::getMany([
+                'business_name',
+                'business_tagline',
+                'address',
+                'receipt_header',
+                'receipt_footer',
+                'tax_rate',
+                'service_charge',
+                'show_tax',
+                'show_service_charge',
+            ]);
+
+            // Build receipt data
+            $receiptData = [
+                // Order info
+                'order_id' => $sale->id,
+                'order_number' => $sale->order_number,
+                'txn_number' => $sale->txn_number,
+                'invoice_number' => $sale->invoice_number,
+                'created_at' => $sale->created_at->format('M d, Y h:i A'),
+                'date' => $sale->created_at->format('Y-m-d H:i:s'),
+                'status' => $sale->status,
+                // Business info
+                'business_name' => $settings['business_name'] ?? Setting::get('business_name') ?? 'CJ Brew & Dine',
+                'business_tagline' => $settings['business_tagline'] ?? null,
+                'business_address' => $settings['address'] ?? null,
+                // Header/Footer
+                'receipt_header' => $settings['receipt_header'] ?? 'THANK YOU FOR DINING!',
+                'receipt_footer' => $settings['receipt_footer'] ?? 'Please come again',
+                // Customer info
+                'customer_name' => $sale->customer_name ?? 'Walk-in Customer',
+                'cashier_name' => optional($sale->user)->name ?? '—',
+                'cashier' => optional($sale->user)->name ?? '—',
+                'room_number' => $sale->room_number ?? null,
+                // Payment info
+                'payment_method' => optional($sale->paymentMethod)->name ?? 'Cash',
+                'cash_received' => $sale->cash_received !== null ? (float) $sale->cash_received : null,
+                'change_due' => $sale->change_due !== null ? (float) $sale->change_due : null,
+                // Financial data
+                'subtotal' => (float) $sale->subtotal,
+                'discount' => (float) ($sale->discount_amount ?? 0),
+                'discount_amount' => (float) ($sale->discount_amount ?? 0),
+                'service_charge' => (float) ($sale->service_charge_amount ?? 0),
+                'service_charge_amount' => (float) ($sale->service_charge_amount ?? 0),
+                'total' => (float) ($sale->total_amount ?? 0),
+                'total_amount' => (float) ($sale->total_amount ?? 0),
+                'service_charge_rate' => (int) ($settings['service_charge'] ?? 10),
+                'tax_rate' => (int) ($settings['tax_rate'] ?? 12),
+                // Items
+                'items' => $receiptItems,
+                // Display flags
+                'show_tax' => (bool) ($settings['show_tax'] ?? true),
+                'show_service_charge' => (bool) ($settings['show_service_charge'] ?? true),
+                // VAT breakdown
+                'vat_exempt_sales' => (float) ($sale->vat_exempt_total ?? 0.00),
+                'zero_rated_sales' => (float) ($sale->zero_rated_total ?? 0.00),
+            ];
+
+            Log::info('Payment recorded and receipt generated', [
+                'order_id' => $sale->id,
+                'payment_method' => optional($sale->paymentMethod)->name ?? 'Cash',
+                'total_amount' => $sale->total_amount,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Payment recorded for Order #'.$sale->id,
+                'receipt' => $receiptData,
+            ]);
 
         } catch (\Exception $e) {
             DB::rollBack();
 
-            return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as paid: '.$e->getMessage());
+            Log::error('markAsPaid failed', [
+                'order_id' => $sale->id ?? null,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'error' => $e->getMessage(),
+            ], 500);
         }
     }
 
     /**
      * Cancel/void an order and restore previously deducted inventory.
      */
-    public function cancel(Request $request, Sale $order)
+    public function cancel(Request $request, $id)
     {
         try {
+            // Fetch the order by ID to ensure it exists
+            $order = Sale::findOrFail($id);
+            
             DB::beginTransaction();
 
             if ($order->status === 'cancelled') {
@@ -1507,10 +1685,19 @@ class PosController extends Controller
         }
     }
 
-    public function markAsReady(Request $request, Sale $sale)
+    public function markAsReady(Request $request, $order)
     {
         try {
+            // Fetch the sale by ID to ensure it exists
+            $sale = Sale::findOrFail($order);
+            
             if (in_array($sale->status, ['completed', 'cancelled'])) {
+                if ($request->expectsJson() || $request->isJson()) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'Cannot mark order #'.$sale->id.' as ready — it is already '.$sale->status.'.',
+                    ], 422);
+                }
                 return redirect()->route('admin.pos.index')->with('error',
                     '❌ Cannot mark order #'.$sale->id.' as ready — it is already '.$sale->status.'.');
             }
@@ -1519,24 +1706,66 @@ class PosController extends Controller
                 'status' => 'ready',
             ]);
 
+            if ($request->expectsJson() || $request->isJson()) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Order #'.$sale->id.' marked as ready for payment!',
+                ]);
+            }
+
             return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as ready for payment!');
 
         } catch (\Exception $e) {
+            Log::error('markAsReady failed', [
+                'order_id' => $order ?? null,
+                'error' => $e->getMessage(),
+            ]);
+
+            if ($request->expectsJson() || $request->isJson()) {
+                return response()->json([
+                    'success' => false,
+                    'error' => $e->getMessage(),
+                ], 500);
+            }
+
             return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as ready: '.$e->getMessage());
         }
     }
 
-    public function markAsPreparing(Request $request, Sale $sale)
+    public function markAsPreparing(Request $request, $order)
     {
         try {
+            // Fetch the sale by ID to ensure it exists
+            $sale = Sale::findOrFail($order);
+            
             $sale->update([
                 'status' => 'preparing',
                 'kitchen_status' => 'preparing',
             ]);
 
+            // If this is an API request (from frontend), return JSON
+            if ($request->expectsJson() || $request->isJson()) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Order #'.$sale->id.' marked as preparing!',
+                ]);
+            }
+
             return redirect()->route('admin.pos.index')->with('success', '✅ Order #'.$sale->id.' marked as preparing!');
 
         } catch (\Exception $e) {
+            Log::error('markAsPreparing failed', [
+                'order_id' => $order ?? null,
+                'error' => $e->getMessage(),
+            ]);
+
+            if ($request->expectsJson() || $request->isJson()) {
+                return response()->json([
+                    'success' => false,
+                    'error' => $e->getMessage(),
+                ], 500);
+            }
+
             return redirect()->route('admin.pos.index')->with('error', '❌ Failed to mark as preparing: '.$e->getMessage());
         }
     }
@@ -1604,6 +1833,29 @@ class PosController extends Controller
                 ], 422);
             }
 
+            $cashierShift = null;
+            $user = Auth::user();
+            if ($user && $user->role === 'cashier') {
+                $cashierShift = CashierShift::where('user_id', $user->id)
+                    ->where('status', 'open')
+                    ->latest('check_in_time')
+                    ->first();
+
+                if (! $cashierShift) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'No open shift found. Please check in first.',
+                    ], 409);
+                }
+
+                if ((int) $order->cashier_shift_id !== (int) $cashierShift->id) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => 'Order is not part of your current shift.',
+                    ], 409);
+                }
+            }
+
             DB::beginTransaction();
 
             // Check if order has kitchen items by looking at the items directly
@@ -1666,6 +1918,20 @@ class PosController extends Controller
             }
 
             $order->update($updateData);
+
+            // Record this completed sale as a shift transaction (idempotent via unique sale_id).
+            if ($cashierShift) {
+                CashierShiftTransaction::firstOrCreate(
+                    ['sale_id' => $order->id],
+                    [
+                        'shift_id' => $cashierShift->id,
+                        'type' => 'sale',
+                        'amount' => (float) $order->total_amount,
+                        'description' => null,
+                        'source' => 'pos',
+                    ]
+                );
+            }
 
             // Update all kitchen items to completed
             $this->kitchenSaleItemsQuery((int) $order->id)
